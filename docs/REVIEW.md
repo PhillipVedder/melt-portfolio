@@ -1,5 +1,7 @@
 # Independent Review and Remediation Record
 
+> Historical v1.0.0 report. [Read it with the original source links](https://github.com/PhillipVedder/melt-portfolio/blob/v1.0.0/docs/REVIEW.md). The redesign has a separate [verification record](QA.md).
+
 Reviewed 2026-09-30. This record covers R1-R12 remediation in the new project.
 The final pass was limited to the R12 CSV handler/regression and duplicate
 backup-check removal; the audit was not broadened. No parent application, Git

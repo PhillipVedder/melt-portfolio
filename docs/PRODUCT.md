@@ -2,7 +2,7 @@
 
 **Melt** stands for **Market Exposure & Learning Tool**. The short name remains the visible product brand; the expansion explains its educational purpose without implying liquidity analysis or real-money execution.
 
-Melt is a clean-room implementation of a user's idea: make portfolio allocation tangible by representing positions as slime, then move mass between them to reallocate virtual dollars.
+Melt represents positions as slime. The size of each holding shows where the money is, and pouring between holdings shows the consequence of a change. The [design review](DESIGN.md) connects the original concept to this version.
 
 ## Audience and principles
 
@@ -15,10 +15,10 @@ Melt is a clean-room implementation of a user's idea: make portfolio allocation 
 
 ## Release scope
 
-1. A $25,000 virtual starter portfolio funded at actual quotes; no initialization until all starter prices are valid.
-2. A responsive allocation canvas with organic motion, pointer-to-pointer transfer staging, and reduced-motion support.
-3. An exact-dollar transfer ticket, preview of weights and units, a transaction journal, and unit-preserving undo.
-4. Holdings, concentration, and explicit price-shock scenarios, separate from the live portfolio.
+1. A $25,000 virtual portfolio funded when all five quotes are valid, plus an opt-in practice workspace with separate storage and fixed sample prices.
+2. A responsive allocation canvas with organic motion, hold-to-pour previews, keyboard staging, and reduced-motion support.
+3. A dollar or target-weight ticket, live allocation preview, locked unit review, receipts, and unit-preserving undo.
+4. Sortable holdings, sector exposure, and a shock comparison between the proposed and current portfolio without changing either.
 5. Add/remove positions, local persistence, portable validated JSON backups, and CSV holdings export.
 6. A server-side Finnhub adapter, shared polling/cache, one upstream stream, and sanitized error states.
 7. Unit/integration/browser tests, CI, architectural tradeoffs, security guidance, and screenshots.

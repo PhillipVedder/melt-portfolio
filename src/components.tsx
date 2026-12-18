@@ -1,9 +1,13 @@
+import { marks, initials } from './marks';
+import { fractionAmount } from './marketView';
+import { ChevronDown, RotateCcw, ArrowLeftRight, ShieldCheck } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowRight, ArrowUpDown, Check, Plus, Search, X } from 'lucide-react';
-import Decimal from 'decimal.js';
+import { ArrowRight, ArrowUpDown, Check, Plus, Search, X } from 'lucide-react';
+
 import {
   CASH,
   CATALOG,
+  stockColor,
   money,
   percent,
   previewTransfer,
@@ -99,12 +103,20 @@ export function StockMark({
   row: Pick<Holding, 'symbol' | 'color'>;
   small?: boolean;
 }) {
+  const path = marks[row.symbol];
   return (
     <span
-      className={`stock-mark ${small ? 'small' : ''}`}
-      style={{ color: row.color, background: row.color + '17' }}
+      className={small ? 'stock-mark small' : 'stock-mark'}
+      aria-hidden="true"
+      style={{ background: row.color }}
     >
-      {row.symbol === CASH ? '$' : row.symbol.slice(0, 1)}
+      {path ? (
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d={path} />
+        </svg>
+      ) : (
+        (initials[row.symbol] ?? row.symbol[0])
+      )}
     </span>
   );
 }
@@ -115,18 +127,6 @@ export function Change({ value }: { value: number | null }) {
     <span className={value >= 0 ? 'positive' : 'negative'}>{percent(value)}</span>
   );
 }
-export function AllocationBar({ rows }: { rows: Holding[] }) {
-  return (
-    <div className="allocation-bar" aria-hidden="true">
-      {rows
-        .filter((r) => r.weight > 0)
-        .map((r) => (
-          <span key={r.symbol} style={{ width: `${r.weight}%`, background: r.color }} />
-        ))}
-    </div>
-  );
-}
-
 export function TransferTicket({
   portfolio,
   quotes,
@@ -134,10 +134,17 @@ export function TransferTicket({
   from,
   to,
   amount,
-  setFrom,
-  setTo,
+  weight,
+  setWeight,
+  setRoute,
   setAmount,
   onReview,
+  onUndo,
+  onPreview,
+  onStress,
+  busy,
+  previewing,
+  onDismiss,
 }: {
   portfolio: Portfolio | null;
   quotes: Quotes;
@@ -145,18 +152,27 @@ export function TransferTicket({
   from: string;
   to: string;
   amount: string;
-  setFrom: (s: string) => void;
-  setTo: (s: string) => void;
+  weight: string | null;
+  setWeight: (s: string) => void;
+  setRoute: (from: string, to: string) => void;
   setAmount: (s: string) => void;
   onReview: () => void;
+  onUndo?: () => void;
+  onPreview?: () => void;
+  onStress?: () => void;
+  busy?: boolean;
+  previewing?: boolean;
+  onDismiss?: () => void;
 }) {
   const source = rows.find((r) => r.symbol === from),
     target = rows.find((r) => r.symbol === to);
   const available = source?.value ?? 0;
+  const total = rows.every((r) => r.quoted) ? rows.reduce((s, r) => s + r.value, 0) : 0;
+  const targetMode = weight !== null;
   const dollars = amount === 'ALL' ? available : Number(amount) || 0;
   let error = '',
     valid = false;
-  if (portfolio && amount && dollars !== 0) {
+  if (portfolio && amount && amount !== '0.00') {
     try {
       previewTransfer(portfolio, quotes, from, to, amount);
       valid = true;
@@ -164,20 +180,59 @@ export function TransferTicket({
       error = (e as Error).message;
     }
   }
-  const total = rows.every((r) => r.quoted) ? rows.reduce((sum, r) => sum + r.value, 0) : 0;
-  const percentOfSource = available ? Math.min(100, (dollars / available) * 100) : 0;
-  function fraction(f: number) {
-    setAmount(
-      f === 1
-        ? 'ALL'
-        : new Decimal(available).mul(f).toDecimalPlaces(2, Decimal.ROUND_DOWN).toFixed(2),
+  if (targetMode && weight && (!amount || dollars <= 0)) {
+    error = 'Choose a weight above the current allocation, up to 100%.';
+    valid = false;
+  }
+  const pct = available ? Math.min(100, Math.max(0, (100 * dollars) / available)) : 0;
+  function fraction(value: number) {
+    setAmount(fractionAmount(available, value));
+  }
+  function select(id: 'from' | 'to', row: Holding | undefined) {
+    return (
+      <div className="asset-select">
+        {row && <StockMark row={row} />}
+        <div>
+          <label htmlFor={id}>{id === 'from' ? 'From' : 'To'}</label>
+          <strong>{row?.symbol === CASH ? 'Cash' : (row?.symbol ?? 'Select')}</strong>
+        </div>
+        <span>{row?.quoted ? money(row.value) : '—'}</span>
+        <ChevronDown size={16} />
+        <select
+          id={id}
+          value={id === 'from' ? from : to}
+          onChange={(e) => {
+            const symbol = e.target.value;
+            if (id === 'from') setRoute(symbol, symbol === to ? from : to);
+            else setRoute(symbol === from ? to : from, symbol);
+          }}
+          disabled={!portfolio}
+        >
+          {rows.map((r) => (
+            <option key={r.symbol} value={r.symbol}>
+              {r.symbol === CASH ? 'Cash · USD' : r.symbol + ' · ' + r.name}
+            </option>
+          ))}
+        </select>
+      </div>
     );
   }
+  const projected = (r: Holding | undefined, sign: number) =>
+    total && r ? Math.max(0, ((r.value + sign * dollars) * 100) / total) : 0;
   return (
-    <aside className="transfer-ticket" aria-labelledby="transfer-title">
+    <aside inert={busy} className="transfer-ticket" aria-labelledby="transfer-title">
       <div className="section-heading">
-        <h2 id="transfer-title">Move capital</h2>
-        <ArrowUpDown size={18} className="muted" />
+        <ArrowLeftRight size={18} />
+        <h2 id="transfer-title">Transfer</h2>
+        {onUndo && (
+          <IconButton
+            label="Undo last transfer"
+            onClick={onUndo}
+            disabled={!portfolio?.events.some((e) => !e.undone)}
+          >
+            <RotateCcw size={16} />
+          </IconButton>
+        )}
       </div>
       <form
         onSubmit={(e) => {
@@ -185,118 +240,143 @@ export function TransferTicket({
           if (valid) onReview();
         }}
       >
-        <label htmlFor="from">From</label>
-        <div className="asset-select">
-          {source && <StockMark row={source} small />}
-          <select
-            id="from"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-            disabled={!portfolio}
-          >
-            {rows.map((r) => (
-              <option key={r.symbol} value={r.symbol}>
-                {r.symbol === CASH ? 'Cash · USD' : r.symbol}
-              </option>
-            ))}
-          </select>
-          <span>{source ? money(source.value) : '—'}</span>
-        </div>
-        <div className="swap-line">
-          <IconButton
-            label="Swap source and destination"
-            onClick={() => {
-              setFrom(to);
-              setTo(from);
-            }}
-            disabled={!portfolio}
-          >
-            <ArrowDown size={16} />
-          </IconButton>
-        </div>
-        <label htmlFor="to">To</label>
-        <div className="asset-select">
-          {target && <StockMark row={target} small />}
-          <select id="to" value={to} onChange={(e) => setTo(e.target.value)} disabled={!portfolio}>
-            {rows.map((r) => (
-              <option key={r.symbol} value={r.symbol}>
-                {r.symbol === CASH ? 'Cash · USD' : r.symbol}
-              </option>
-            ))}
-          </select>
-          <span>{target ? money(target.value) : '—'}</span>
+        <div className="routes">
+          {select('from', source)}
+          <div className="swap-line">
+            <IconButton
+              label="Swap source and destination"
+              onClick={() => {
+                setRoute(to, from);
+              }}
+              disabled={!portfolio}
+            >
+              <ArrowUpDown size={16} />
+            </IconButton>
+          </div>
+          {select('to', target)}
         </div>
         <div className="amount-label">
-          <label htmlFor="amount">Amount</label>
-          <span>{amount === 'ALL' ? 'ALL UNITS · USD' : 'USD'}</span>
+          <label htmlFor="amount">{targetMode ? 'Target weight' : 'Amount'}</label>
+          <button
+            type="button"
+            className="text-button"
+            disabled={!portfolio || !total || !target}
+            onClick={() => {
+              if (targetMode) {
+                setAmount(valid ? amount : '');
+                return;
+              }
+              setWeight(projected(target, valid ? 1 : 0).toFixed(2));
+            }}
+          >
+            {targetMode ? 'Enter dollars' : 'Set target %'}
+          </button>
         </div>
         <div className="dollar-input">
-          <span>$</span>
+          <span>{targetMode ? '%' : '$'}</span>
           <input
             id="amount"
             type="text"
             inputMode="decimal"
             autoComplete="off"
-            value={amount === 'ALL' ? available.toFixed(2) : amount}
-            onChange={(e) => setAmount(e.target.value)}
+            value={targetMode ? weight : amount === 'ALL' ? available.toFixed(2) : amount}
             placeholder="0.00"
+            aria-invalid={!!error}
             aria-describedby={error ? 'transfer-error' : undefined}
             disabled={!portfolio}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (targetMode) setWeight(value);
+              else setAmount(value);
+            }}
           />
+          <small>
+            {targetMode
+              ? valid
+                ? money(dollars)
+                : '—'
+              : amount === 'ALL'
+                ? 'ALL UNITS · USD'
+                : 'USD'}
+          </small>
         </div>
-        <div className="fraction-buttons">
-          {[0.1, 0.25, 0.5, 1].map((f) => (
-            <button
-              key={f}
-              type="button"
-              onClick={() => fraction(f)}
-              disabled={!portfolio || !available}
-            >
-              {f === 1 ? 'Max' : `${f * 100}%`}
-            </button>
-          ))}
-        </div>
-        <label className="sr-only" htmlFor="amount-range">
-          Percentage of source holding
-        </label>
         <input
-          id="amount-range"
           type="range"
+          aria-label="Percentage of source holding"
           min="0"
           max="100"
           step="1"
-          value={percentOfSource}
-          onChange={(e) => fraction(Number(e.target.value) / 100)}
+          value={pct}
+          style={{
+            background:
+              'linear-gradient(to right,var(--accent) ' +
+              pct +
+              '%,var(--track) ' +
+              pct +
+              '%) center / 100% 4px no-repeat',
+          }}
+          onChange={(e) => fraction(Number(e.target.value))}
           disabled={!portfolio || !available}
         />
-        <div className="transfer-outcome">
-          <span>Allocation after transfer</span>
-          <div>
-            <span>{from}</span>
-            <strong>
-              {valid && total
-                ? `${Math.max(0, ((available - dollars) / total) * 100).toFixed(1)}%`
-                : '—'}
-            </strong>
-            <ArrowRight size={13} />
-            <span>{to}</span>
-            <strong>
-              {valid && total
-                ? `${((((target?.value ?? 0) + dollars) / total) * 100).toFixed(1)}%`
-                : '—'}
-            </strong>
-          </div>
+        <div className="fraction-buttons">
+          {[10, 25, 50, 100].map((f) => (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={Math.abs(pct - f) < 0.001}
+              onClick={() => fraction(f)}
+              disabled={!portfolio || !available}
+            >
+              {f === 100 ? 'Max' : f + '%'}
+            </button>
+          ))}
         </div>
-        {error && (
-          <p id="transfer-error" className="form-error" role="alert">
-            {error}
-          </p>
-        )}
+        <div className="transfer-outcome">
+          {error ? (
+            <p className="form-error" id="transfer-error" role="alert">
+              {error}
+            </p>
+          ) : (
+            <>
+              <div className="outcome-heading">
+                {previewing ? 'Preview' : 'Allocation change'}
+                {previewing && onStress && (
+                  <button type="button" className="text-button" onClick={onStress}>
+                    Stress test
+                  </button>
+                )}
+                {onPreview && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={previewing ? onDismiss : onPreview}
+                    disabled={!valid || !total}
+                    aria-pressed={!!previewing}
+                  >
+                    {previewing ? 'Show current' : 'Preview'}
+                  </button>
+                )}
+              </div>
+              {[source, target].map((r, i) => (
+                <div key={i} className="outcome-row">
+                  <i style={{ background: r?.color }} />
+                  {r?.symbol === CASH ? 'Cash' : (r?.symbol ?? '—')}
+                  <span>{total && r ? r.weight.toFixed(1) + '%' : '—'}</span>
+                  <ArrowRight size={14} />
+                  <strong>
+                    {total && r && valid ? projected(r, i ? 1 : -1).toFixed(1) + '%' : '—'}
+                  </strong>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
         <button className="button primary full" type="submit" disabled={!valid}>
           Review transfer <ArrowRight size={17} />
         </button>
         <div className="ticket-foot">
-          <Check size={13} /> Virtual money. No real trades.
+          <ShieldCheck size={14} />
+          Virtual funds only
         </div>
       </form>
     </aside>
@@ -332,7 +412,7 @@ export function AddStock({
         />
       </div>
       <div className="stock-results">
-        {filtered.map((s, i) => {
+        {filtered.map((s) => {
           const added = portfolio.positions.some((p) => p.symbol === s.symbol);
           return (
             <button
@@ -341,9 +421,7 @@ export function AddStock({
               disabled={added}
               onClick={() => onAdd(s)}
             >
-              <StockMark
-                row={{ symbol: s.symbol, color: ['#b4e89b', '#baa9ec', '#8ebbef'][i % 3] }}
-              />
+              <StockMark row={{ symbol: s.symbol, color: stockColor(s.symbol) }} />
               <span>
                 <strong>{s.symbol}</strong>
                 <small>{s.name}</small>

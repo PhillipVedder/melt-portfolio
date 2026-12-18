@@ -30,7 +30,9 @@ app.use((req, res, next) => {
   }
   next();
 });
-app.get('/api/health', (_req, res) => res.json({ ok: true, configured: market.state.configured }));
+app.get('/api/health', (_req, res) =>
+  res.json({ app: 'melt', ok: true, configured: market.state.configured }),
+);
 app.get('/api/feed', async (req, res) => {
   let symbols: string[];
   try {

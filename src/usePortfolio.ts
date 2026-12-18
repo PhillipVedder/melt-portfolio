@@ -1,3 +1,4 @@
+import { practiceFeed } from './marketView';
 import { useEffect, useState } from 'react';
 import {
   EMPTY_FEED,
@@ -10,10 +11,15 @@ import {
 } from './domain';
 
 export const STORAGE_KEY = 'melt.portfolio.v1';
-function loadSaved(): { portfolio: Portfolio | null; recovery: string | null; error: string } {
+export const PRACTICE_KEY = 'melt.practice.v1';
+function loadSaved(key: string): {
+  portfolio: Portfolio | null;
+  recovery: string | null;
+  error: string;
+} {
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(STORAGE_KEY);
+    raw = localStorage.getItem(key);
     return { portfolio: raw ? restorePortfolio(raw) : null, recovery: null, error: '' };
   } catch {
     return {
@@ -25,12 +31,13 @@ function loadSaved(): { portfolio: Portfolio | null; recovery: string | null; er
     };
   }
 }
-export function usePortfolio() {
-  const [initial] = useState(loadSaved);
+export function usePortfolio(practice = false) {
+  const key = practice ? PRACTICE_KEY : STORAGE_KEY;
+  const [initial] = useState(() => loadSaved(key));
   const [storageError, setStorageError] = useState(initial.error);
   const [recovery, setRecovery] = useState(initial.recovery);
   const [portfolio, setPortfolio] = useState<Portfolio | null>(initial.portfolio);
-  const [feed, setFeed] = useState<Feed>(EMPTY_FEED);
+  const [feed, setFeed] = useState<Feed>(() => (practice ? practiceFeed(Date.now()) : EMPTY_FEED));
   const [now, setNow] = useState(Date.now());
   const symbols =
     portfolio?.positions
@@ -42,6 +49,10 @@ export function usePortfolio() {
     return () => clearInterval(timer);
   }, []);
   useEffect(() => {
+    if (import.meta.env.MODE === 'demo' || practice) {
+      const clock = setInterval(() => setFeed(practiceFeed(Date.now())), 30000);
+      return () => clearInterval(clock);
+    }
     let mounted = true;
     const source = new EventSource(`/api/feed?symbols=${encodeURIComponent(symbols)}`);
     source.onmessage = (event) => {
@@ -70,7 +81,7 @@ export function usePortfolio() {
       mounted = false;
       source.close();
     };
-  }, [symbols]);
+  }, [symbols, practice]);
   useEffect(() => {
     if (!portfolio && recovery === null && STARTER.every((p) => usableQuote(feed.quotes[p.symbol])))
       setPortfolio(seedPortfolio(feed.quotes));
@@ -78,14 +89,14 @@ export function usePortfolio() {
   useEffect(() => {
     if (!portfolio || recovery !== null) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(portfolio));
+      localStorage.setItem(key, JSON.stringify(portfolio));
       setStorageError('');
     } catch {
       setStorageError(
         'Changes could not be saved in this browser. Export a backup before leaving.',
       );
     }
-  }, [portfolio, recovery]);
+  }, [portfolio, recovery, key]);
   return {
     portfolio,
     setPortfolio,

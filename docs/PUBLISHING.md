@@ -1,16 +1,16 @@
 # Publishing Checklist
 
-Melt is maintained in its own public repository: [PhillipVedder/melt-portfolio](https://github.com/PhillipVedder/melt-portfolio). It contains only this implementation, not source or assets from the earlier application. Public source availability does not imply a hosted trading service or live demo.
+Melt is maintained in its own public repository: [PhillipVedder/melt-portfolio](https://github.com/PhillipVedder/melt-portfolio). It contains only this implementation, not source or assets from the earlier application. The [hosted practice demo](https://phillipvedder.github.io/melt-portfolio/) serves a fixed-price client only.
 
 ## Repository Presentation
 
 Repository name: `melt-portfolio`
 
-Description: `Melt (Market Exposure & Learning Tool): a visual portfolio sandbox with real stock quotes, proportional slime, and precise virtual transfers.`
+Description: `Pour virtual dollars between stocks, preview allocations and stress-test a portfolio. Interactive practice demo with optional local Finnhub quotes.`
 
-Topics: `react`, `typescript`, `fintech`, `portfolio-visualization`, `canvas`, `finnhub`, `playwright`, `data-visualization`.
+Topics: `react`, `typescript`, `fintech`, `portfolio-visualization`, `canvas`, `finnhub`, `playwright`, `data-visualization`, `d3`, `portfolio-simulator`, `vitest`, `nodejs`.
 
-Pin this repository on the profile. The README's first screenshot is a useful social-preview source. Do not imply this paper-trading project manages real assets or provides investment advice.
+Keep the profile demo link and recording in sync with the repository. Do not imply this paper-trading project manages real assets or provides investment advice.
 
 ## Before a Release
 
@@ -20,6 +20,6 @@ Pin this repository on the profile. The README's first screenshot is a useful so
 4. Inspect the staged diff. Do not add user backups or credentials.
 5. Commit and push to the existing repository. Create a versioned release only after its commit passes CI; describe both functionality and limitations.
 6. Verify GitHub Actions and the rendered README. Keep secret scanning, push protection, and private vulnerability reporting enabled where available.
-7. Keep the README honest about the local-only data service. A public live demo requires a separate authenticated, licensed hosting design, not just a static Pages deployment.
+7. Check the Pages deployment at the project URL. Only `dist-demo` is public. Never deploy the local Node service, personal quotes, backups, or environment files.
 
 The CI workflow needs no Finnhub secrets. Its browser suite uses isolated test fixtures. Real-provider smoke tests are opt-in and should not be added to public pull-request jobs with a shared key.

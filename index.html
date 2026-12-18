@@ -3,15 +3,40 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#141717" />
+    <meta name="theme-color" content="#0c0d10" />
+    <link rel="icon" type="image/svg+xml" href="/melt.svg" />
     <meta
       name="description"
-      content="Melt is a real-market portfolio sandbox. Explore your allocation and move virtual capital between living, liquid holdings."
+      content="Pour virtual dollars between stocks, preview the new weights and compare both portfolios under the same market shock."
     />
     <title>Melt | Portfolio Sandbox</title>
   </head>
   <body>
     <div id="root"></div>
+    <section
+      id="local-launch"
+      hidden
+      style="font: 16px/1.6 system-ui; max-width: 32rem; margin: 12vh auto; padding: 1rem"
+    >
+      <h1>Melt</h1>
+      <p>
+        On Mac, double-click <strong>Open Melt.command</strong> in this folder. Keep the Terminal
+        window open while you use Melt.
+      </p>
+      <p>Or run <code>npm run dev</code> in the project folder.</p>
+      <a href="http://127.0.0.1:4317/">Open Melt in your browser</a>
+    </section>
+    <script>
+      if (location.protocol === 'file:') {
+        const launch = document.getElementById('local-launch');
+        launch.hidden = false;
+        const app = new URL(launch.querySelector('a').href);
+        if (new URLSearchParams(location.search).has('practice')) app.search = '?practice=1';
+        const icon = new Image();
+        icon.onload = () => location.replace(app.href);
+        icon.src = new URL('melt.svg', app).href;
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

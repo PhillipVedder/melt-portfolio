@@ -59,6 +59,10 @@ test('precise transfer, journal, undo and persistence', async ({ page }) => {
   await page.reload();
   await page.getByRole('button', { name: 'Activity', exact: true }).click();
   await expect(page.getByRole('table')).toContainText('$1,250.25');
+  await page.getByRole('button', { name: 'View receipt for CASH to AAPL' }).click();
+  await expect(page.getByRole('dialog')).toContainText('6.25125');
+  await expect(page.getByRole('dialog')).toContainText('$200.00');
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Undo last transfer' }).click();
   await expect(page.getByRole('table')).toContainText('Inactive');
   await expect(page.getByTestId('portfolio-total')).toContainText('$25,000.00');
@@ -156,7 +160,7 @@ test('keyboard modal focus and automated accessibility checks', async ({ page })
   }
 });
 
-test('drag and Space stage a transfer without moving money until confirmed', async ({ page }) => {
+async function beginPour(page: Page) {
   await page.addInitScript(() => {
     const labels: Record<string, { x: number; y: number }> = {};
     Object.assign(window, { __testCanvasLabels: labels });
@@ -186,6 +190,10 @@ test('drag and Space stage a transfer without moving money until confirmed', asy
   await page.mouse.move(box.x + start.x, box.y + start.y);
   await page.mouse.down();
   await page.mouse.move(box.x + end.x, box.y + end.y, { steps: 12 });
+  return { canvas, box, end };
+}
+test('drag and Space stage a transfer without moving money until confirmed', async ({ page }) => {
+  const { canvas, box, end } = await beginPour(page);
   await page.mouse.up();
   await expect(page.getByLabel('From', { exact: true })).toHaveValue('CASH');
   await expect(page.getByLabel('To', { exact: true })).toHaveValue('AAPL');
@@ -324,5 +332,188 @@ test('the expired quote lock cannot execute', async ({ page }) => {
   await page.clock.fastForward(31_000);
   await expect(page.getByRole('dialog')).toContainText('Expired');
   await expect(page.getByRole('button', { name: 'Confirm transfer', exact: true })).toBeDisabled();
+  await expect(page.getByTestId('portfolio-total')).toContainText('$25,000.00');
+});
+
+test('holding a pour grows the draft, Escape cancels and release only stages it', async ({
+  page,
+}) => {
+  const { canvas, box, end } = await beginPour(page);
+  const saved = () => page.evaluate(() => localStorage.getItem('melt.portfolio.v1'));
+  const initial = await saved();
+  const hint = page.locator('.hover-caption');
+  await expect(hint).toContainText(/CASH .* AAPL .* [1-9]\d%/);
+  await expect(page.locator('.transfer-ticket')).toHaveJSProperty('inert', true);
+  expect(Number(await page.locator('#amount').inputValue())).toBeGreaterThanOrEqual(500);
+  await canvas.press('Escape');
+  await page.mouse.up();
+  await expect(page.locator('.transfer-ticket')).toHaveJSProperty('inert', false);
+  await expect(page.getByLabel('Amount', { exact: true })).toHaveValue('500.00');
+  await expect(page.getByRole('heading', { name: 'Allocation map' })).toBeVisible();
+  await page.mouse.move(box.x + end.x, box.y + end.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.17, box.y + box.height * 0.29);
+  await expect(hint).toContainText(/AAPL .* NVDA .* [1-9]\d%/);
+  await page.mouse.up();
+  expect(
+    Number(await page.getByLabel('Amount', { exact: true }).inputValue()),
+  ).toBeGreaterThanOrEqual(600);
+  await expect(page.getByRole('heading', { name: 'Transfer preview' })).toBeVisible();
+  expect(await saved()).toBe(initial);
+});
+
+test('arrow keys and repeated Space stage increments up to all units', async ({ page }) => {
+  await setup(page);
+  const canvas = page.locator('canvas');
+  await canvas.focus();
+  await canvas.press('ArrowRight');
+  await canvas.press('Enter');
+  await canvas.press('ArrowRight');
+  await canvas.press('Space');
+  await canvas.press('Space');
+  await expect(page.locator('#from')).toHaveValue('AAPL');
+  await expect(page.locator('#to')).toHaveValue('NVDA');
+  await expect(page.locator('#amount')).toHaveValue('600.00');
+  for (let i = 0; i < 18; i++) await canvas.press('Space');
+  await expect(page.getByText('ALL UNITS · USD')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Undo last transfer' })).toBeDisabled();
+});
+
+test('target allocation, preview, confirmation and immediate undo', async ({ page }) => {
+  await setup(page);
+  const saved = await page.evaluate(() => localStorage.getItem('melt.portfolio.v1'));
+  const apple = page.locator('.asset-legend button').filter({ hasText: 'AAPL' });
+  await page.getByRole('button', { name: 'Set target %' }).click();
+  const weight = page.getByLabel('Target weight', { exact: true });
+  await weight.fill('23');
+  await expect(page.getByRole('button', { name: 'Review transfer' })).toBeDisabled();
+  await weight.fill('30');
+  await expect(page.locator('.dollar-input')).toContainText('$1,500.00');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(apple).toContainText('30.0%');
+  await page.getByRole('button', { name: 'Review transfer' }).click();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  expect(await page.evaluate(() => localStorage.getItem('melt.portfolio.v1'))).toBe(saved);
+  await page.getByRole('button', { name: 'Review transfer' }).click();
+  await page.getByRole('button', { name: 'Confirm transfer' }).click();
+  await expect(apple).toContainText('30.0%');
+  await page.getByRole('button', { name: 'Undo last transfer' }).click();
+  await expect(apple).toContainText('24.0%');
+});
+
+test('practice is explicit, persistent and isolated from Finnhub holdings', async ({ page }) => {
+  await setup(page, { configured: false });
+  await page.getByRole('button', { name: 'Open practice portfolio' }).click();
+  await expect(page.getByRole('button', { name: 'Practice prices' })).toBeVisible();
+  await page.getByRole('button', { name: 'Review transfer' }).click();
+  await page.getByRole('button', { name: 'Confirm transfer' }).click();
+  await page.reload();
+  await expect(page.locator('.asset-legend')).toContainText('26.0%');
+  expect(await page.evaluate(() => localStorage.getItem('melt.portfolio.v1'))).toBeNull();
+  await page.getByRole('button', { name: 'Practice prices' }).click();
+  await page.getByRole('button', { name: 'Return to Finnhub' }).click();
+  await expect(page.getByText('Waiting for market data')).toBeVisible();
+});
+
+test('mobile map, holdings search, sorting and position details', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page);
+  await page.getByRole('button', { name: 'Expand map' }).click();
+  await expect(page.locator('header')).toHaveJSProperty('inert', true);
+  await expect(page.getByRole('button', { name: 'Exit expanded map' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Holdings', exact: true }).click();
+  await page.getByRole('button', { name: 'Market value', exact: true }).click();
+  await expect(page.locator('tbody tr').first()).toContainText('AMZN');
+  await page.getByLabel('Filter holdings').fill('zzzz');
+  await expect(page.getByText('No holdings match this search.')).toBeVisible();
+  await page.getByLabel('Filter holdings').fill('nvidia');
+  await page.getByRole('button', { name: 'View details for NVDA' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Previous close');
+  await page.getByRole('button', { name: 'Move from NVDA' }).click();
+  await expect(page.locator('#from')).toHaveValue('NVDA');
+  await expect(page.locator('#amount')).toBeFocused();
+});
+
+test('stress testing a proposed transfer uses the same shock on both portfolios', async ({
+  page,
+}) => {
+  await setup(page);
+  const saved = await page.evaluate(() => localStorage.getItem('melt.portfolio.v1'));
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await page.getByRole('button', { name: 'Stress test' }).click();
+  await page.getByRole('button', { name: 'Technology −20%' }).click();
+  await expect(page.locator('.scenario-result h2')).toHaveText('$22,000.00');
+  await expect(page.locator('.draft-summary')).toContainText('$22,100.00');
+  await expect(page.locator('.draft-summary')).toContainText('-$100.00');
+  await page.getByRole('button', { name: 'Back to transfer' }).click();
+  await expect(page.getByRole('heading', { name: 'Transfer preview' })).toBeVisible();
+  await expect(page.getByLabel('Amount', { exact: true })).toHaveValue('500.00');
+  expect(await page.evaluate(() => localStorage.getItem('melt.portfolio.v1'))).toBe(saved);
+});
+
+test('changing market prices update the target draft but never a locked review', async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByRole('button', { name: 'Set target %' }).click();
+  await page.getByLabel('Target weight', { exact: true }).fill('30');
+  const send = async (price: number) =>
+    page.route('**/api/feed?**', (route) => {
+      const now = Date.now();
+      const quotes = Object.fromEntries(
+        stockNames.map((symbol, i) => [
+          symbol,
+          {
+            symbol,
+            price: [price, 150, 400, 300, 250][i] ?? 100,
+            previousClose: 100,
+            receivedAt: now,
+            tradeAt: now,
+          },
+        ]),
+      );
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body:
+          'data: ' +
+          JSON.stringify({
+            quotes,
+            configured: true,
+            transport: 'streaming',
+            market: 'open',
+            error: null,
+          }) +
+          '\n\n',
+      });
+    });
+  await send(210);
+  await expect(page.locator('.dollar-input')).toContainText('$1,290.00', { timeout: 10000 });
+  await page.getByRole('button', { name: 'Review transfer' }).click();
+  await send(220);
+  await expect(page.getByTestId('portfolio-total')).toContainText('$25,600.00', { timeout: 10000 });
+  await expect(page.getByRole('dialog')).toContainText('$1,290.00');
+  await expect(page.getByRole('dialog')).toContainText('$210.00');
+  await page.getByRole('button', { name: 'Confirm transfer' }).click();
+  await expect(page.locator('.toast')).toContainText('$1,290.00 moved');
+});
+
+test('the animated practice map moves, pauses and changes its display without changing holdings', async ({
+  page,
+}) => {
+  await page.goto('/?practice=1');
+  const canvas = page.locator('canvas');
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator('.asset-legend button')).toHaveCount(6);
+  const pixels = () => canvas.evaluate((el: HTMLCanvasElement) => el.toDataURL());
+  const initial = await pixels();
+  await expect.poll(async () => (await pixels()) !== initial).toBe(true);
+  await page.getByRole('button', { name: 'Pause motion' }).click();
+  await page.waitForTimeout(120);
+  const still = await pixels();
+  await page.waitForTimeout(180);
+  expect((await pixels()) === still).toBe(true);
+  await page.locator('.modes').getByRole('button', { name: 'Day change' }).click();
+  await expect.poll(async () => (await pixels()) !== still).toBe(true);
   await expect(page.getByTestId('portfolio-total')).toContainText('$25,000.00');
 });

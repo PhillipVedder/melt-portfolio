@@ -14,7 +14,11 @@ The server binds to loopback by default, checks API Host and Origin, exposes no 
 
 This protects against common accidental exposures; it is not authentication. Other processes on your computer can reach a loopback service. Portfolio backups and local storage are unencrypted.
 
-## Before public deployment
+## Public practice demo
+
+GitHub Pages serves only the static practice build. It runs with fixed sample prices and no account or provider key. Portfolio data stays in the visitor's browser. Storage is origin-scoped, so never use it for confidential data or personal brokerage backups.
+
+## Before deploying the quote service
 
 Do not publish this local data service with a shared provider key. A hosted version needs authentication, per-user authorization and quotas, secure secret provisioning, HTTPS, deployment-specific origin validation, broader abuse protection, observability with redaction, and an appropriate market-data license. Static GitHub Pages hosting cannot run the Node data adapter. Keep these constraints visible in any hosted demo.
 

@@ -1,2 +1,4 @@
 * text=auto
 *.png binary
+*.webp binary
+*.command text eol=lf

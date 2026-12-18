@@ -10,7 +10,17 @@ if (existsSync('.env')) {
     .replace(/^['"]|['"]$/g, '');
   if (key && key.length >= 12) secrets.push(key);
 }
-const roots = ['src', 'server', 'tests', 'docs', 'dist', '.github', 'scripts'];
+const roots = [
+  'src',
+  'public',
+  'server',
+  'tests',
+  'docs',
+  'dist',
+  'dist-demo',
+  '.github',
+  'scripts',
+];
 function files(root) {
   if (!existsSync(root)) return [];
   return readdirSync(root, { withFileTypes: true }).flatMap((entry) =>
@@ -20,6 +30,9 @@ function files(root) {
 const scan = [
   ...roots.flatMap(files),
   'README.md',
+  'index.html',
+  'Open Melt.command',
+  'CHANGELOG.md',
   'package.json',
   'package-lock.json',
   '.env.example',

@@ -1,5 +1,5 @@
 import WebSocket from 'ws';
-import { CATALOG, STARTER, type Feed, type Quote } from '../src/domain.js';
+import { CATALOG, STARTER, usableQuote, type Feed, type Quote } from '../src/domain.js';
 
 export const allowedSymbols = new Set(CATALOG.map((s) => s.symbol));
 export function parseSymbols(input: unknown): string[] {
@@ -27,6 +27,9 @@ export function parseQuote(symbol: string, raw: unknown, now = Date.now()): Quot
     return null;
   return { symbol, price: q.c, previousClose: q.pc, tradeAt: q.t * 1000, receivedAt: now };
 }
+
+// Only messages created here may cross the stream boundary.
+class FeedError extends Error {}
 
 export class Market {
   state: Feed;
@@ -86,11 +89,11 @@ export class Market {
     });
     if (response.status === 429) {
       this.cooldown = Date.now() + 60_000;
-      throw new Error('The quote provider is rate-limiting requests. Retrying in a minute.');
+      throw new FeedError('The quote provider is rate-limiting requests. Retrying in a minute.');
     }
     if (response.status === 401 || response.status === 403)
-      throw new Error('The provider rejected this key or its data permissions.');
-    if (!response.ok) throw new Error('The quote provider is temporarily unavailable.');
+      throw new FeedError('The provider rejected this key or its data permissions.');
+    if (!response.ok) throw new FeedError('The quote provider is temporarily unavailable.');
     return response.json();
   }
   async refresh(newSymbolsOnly = false) {
@@ -104,6 +107,7 @@ export class Market {
     this.fetching = true;
     this.lastPoll = Date.now();
     let error: string | null = null;
+    const olderSnapshots: Quote[] = [];
     try {
       for (const symbol of this.wanted) {
         if (newSymbolsOnly && this.state.quotes[symbol]) continue;
@@ -113,12 +117,15 @@ export class Market {
             symbol,
             await this.request(`quote?symbol=${encodeURIComponent(symbol)}`),
           );
-          if (!quote) throw new Error(`A valid quote for ${symbol} is unavailable.`);
+          if (!quote) throw new FeedError(`A valid quote for ${symbol} is unavailable.`);
           const existing = this.state.quotes[symbol];
-          this.state.quotes[symbol] =
-            existing && existing.tradeAt > quote.tradeAt ? existing : quote;
+          if (existing && existing.tradeAt > quote.tradeAt) {
+            olderSnapshots.push(quote);
+          } else {
+            this.state.quotes[symbol] = quote;
+          }
         } catch (e) {
-          error = e instanceof Error ? e.message : 'Unable to retrieve market data.';
+          error = e instanceof FeedError ? e.message : 'Unable to retrieve market data.';
         }
       }
       if (!newSymbolsOnly && Date.now() >= this.cooldown) {
@@ -128,6 +135,14 @@ export class Market {
           };
           this.state.market =
             typeof status.isOpen === 'boolean' ? (status.isOpen ? 'open' : 'closed') : 'unknown';
+          // After-hours trades can outlast the regular-session snapshot. Use the
+          // newly fetched closing quote only after the stream price has expired.
+          if (this.state.market === 'closed') {
+            for (const quote of olderSnapshots) {
+              if (!usableQuote(this.state.quotes[quote.symbol]) && usableQuote(quote))
+                this.state.quotes[quote.symbol] = quote;
+            }
+          }
         } catch {
           this.state.market = 'unknown';
         }

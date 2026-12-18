@@ -1,16 +1,16 @@
 {
   "name": "melt-portfolio",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Market Exposure & Learning Tool: a real-market, virtual-money portfolio sandbox.",
+  "description": "A visual portfolio sandbox for exploring allocation, moving virtual dollars and testing market shocks.",
   "license": "MIT",
   "author": "Phillip Vedder",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/PhillipVedder/melt-portfolio.git"
   },
-  "homepage": "https://github.com/PhillipVedder/melt-portfolio#readme",
+  "homepage": "https://phillipvedder.github.io/melt-portfolio/",
   "bugs": {
     "url": "https://github.com/PhillipVedder/melt-portfolio/issues"
   },
@@ -20,9 +20,11 @@
   "scripts": {
     "dev": "concurrently -k -n api,web \"tsx watch server/index.ts\" \"vite --host 127.0.0.1\"",
     "build": "tsc --noEmit && vite build",
+    "build:demo": "vite build --mode demo --base /melt-portfolio/ --outDir dist-demo",
     "start": "tsx server/index.ts",
     "test": "vitest run",
     "test:watch": "vitest",
+    "pretest:e2e": "npm run build:demo",
     "test:e2e": "playwright test",
     "check": "npm run build && npm test",
     "security:check": "node scripts/check-secrets.mjs",
@@ -30,8 +32,7 @@
     "format:check": "prettier --check ."
   },
   "dependencies": {
-    "@fontsource/dm-sans": "^5.2.8",
-    "@fontsource/manrope": "^5.2.8",
+    "@fontsource-variable/inter": "^5.3.2",
     "d3-force": "^3.0.0",
     "decimal.js": "^10.6.0",
     "dotenv": "^17.2.3",
@@ -39,6 +40,7 @@
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "simple-icons": "^11.15.0",
     "ws": "^8.18.3",
     "zod": "^4.1.12"
   },
@@ -57,6 +59,6 @@
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
     "vite": "^7.1.12",
-    "vitest": "4.1.11"
+    "vitest": "^4.1.12"
   }
 }

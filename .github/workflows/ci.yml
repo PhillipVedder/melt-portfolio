@@ -17,9 +17,9 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run format:check
-      - run: npm run security:check
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+      - run: npm run security:check
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -28,3 +28,24 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          path: dist-demo
+  deploy:
+    name: Publish practice demo
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency: github-pages
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Deploy static files
+        id: publish
+        uses: actions/deploy-pages@v4

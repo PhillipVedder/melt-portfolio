@@ -1,34 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   ArrowDownToLine,
-  ArrowRight,
   ArrowUpRight,
+  ArrowDownRight,
   Check,
-  CircleHelp,
-  Droplets,
+  ChartPie,
+  ChevronDown,
   FlaskConical,
-  Grid2X2,
   History,
-  List,
+  LayoutGrid,
   Maximize2,
+  Minimize2,
   Pause,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
-  Search,
   Settings2,
   ShieldCheck,
-  Trash2,
   Upload,
-  Wifi,
   WifiOff,
   X,
+  Wallet,
+  BriefcaseBusiness,
+  Radio,
 } from 'lucide-react';
-import Decimal from 'decimal.js';
 import {
   addPosition,
+  STARTER,
   CASH,
   CATALOG,
   csvCell,
@@ -37,35 +36,39 @@ import {
   parseBackup,
   percent,
   removePosition,
-  scenarioValue,
   seedPortfolio,
-  sharesText,
   transfer,
   undo,
   usableQuote,
   type Quotes,
 } from './domain';
 import { usePortfolio } from './usePortfolio';
-import {
-  AddStock,
-  AllocationBar,
-  Change,
-  IconButton,
-  Modal,
-  StockMark,
-  TransferReview,
-  TransferTicket,
-} from './components';
+import { AddStock, IconButton, Modal, TransferReview, TransferTicket } from './components';
 import { BlobField } from './BlobField';
+import { Scenarios } from './Scenarios';
+import { Activity, dateLabel } from './Activity';
+import { Positions } from './Positions';
+import { amountForTarget, fractionAmount, project, type Draft } from './marketView';
+import type { Display } from './liquid';
 
 type View = 'sandbox' | 'holdings' | 'scenarios' | 'activity';
 type Review = { from: string; to: string; amount: string; quotes: Quotes; at: number };
 const NAV = [
-  { id: 'sandbox', label: 'Sandbox', icon: Droplets },
-  { id: 'holdings', label: 'Holdings', icon: List },
+  { id: 'sandbox', label: 'Sandbox', icon: LayoutGrid },
+  { id: 'holdings', label: 'Holdings', icon: ChartPie },
   { id: 'scenarios', label: 'Scenarios', icon: FlaskConical },
   { id: 'activity', label: 'Activity', icon: History },
 ] as const;
+const demo = import.meta.env.MODE === 'demo';
+const practice =
+  demo ||
+  (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('practice'));
+function switchFeed() {
+  const url = new URL(window.location.href);
+  if (practice) url.searchParams.delete('practice');
+  else url.searchParams.set('practice', '1');
+  window.location.assign(url);
+}
 
 function download(name: string, data: string, type = 'application/json') {
   const url = URL.createObjectURL(new Blob([data], { type }));
@@ -75,39 +78,40 @@ function download(name: string, data: string, type = 'application/json') {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function dateLabel(value: number) {
-  return new Date(value).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
+const sectorColors = [
+  '#80e6bd',
+  '#ac95ff',
+  '#ffb861',
+  '#87caff',
+  '#ec94bf',
+  '#d1f471',
+  '#fd8488',
+  '#c0c0cd',
+];
 
 export function App() {
   const { portfolio, setPortfolio, feed, now, storageError, recovery, clearRecovery } =
-    usePortfolio();
+    usePortfolio(practice);
   const [view, setView] = useState<View>('sandbox');
-  const [selected, setSelected] = useState('AAPL');
+  const [selected, setSelected] = useState('');
   const [from, setFrom] = useState('CASH'),
-    [to, setTo] = useState('AAPL'),
-    [amount, setAmount] = useState('500.00');
-  const [paused, setPaused] = useState(false),
-    [resetField, setResetField] = useState(0);
-  const [modal, setModal] = useState<'add' | 'settings' | 'reset' | 'import' | null>(null);
+    [to, setTo] = useState(portfolio?.positions[0]?.symbol ?? 'AAPL'),
+    [inputAmount, setInputAmount] = useState('500.00');
+  const [weight, setWeight] = useState<string | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [modal, setModal] = useState<
+    'feed' | 'performance' | 'add' | 'settings' | 'reset' | 'import' | null
+  >(null);
   const [review, setReview] = useState<Review | null>(null),
     [reviewError, setReviewError] = useState('');
   const [toast, setToast] = useState('');
   const [burst, setBurst] = useState<{ from: string; to: string; id: string } | null>(null);
   const [shocks, setShocks] = useState<Record<string, number>>({});
   const [pendingImport, setPendingImport] = useState<ReturnType<typeof parseBackup> | null>(null);
-  const [search, setSearch] = useState(''),
-    [sort, setSort] = useState<'value' | 'symbol'>('value');
   const fileRef = useRef<HTMLInputElement>(null);
   const rows = portfolio ? holdings(portfolio, feed.quotes) : [];
   const complete = !!portfolio && rows.every((r) => r.quoted);
   const total = rows.reduce((s, r) => s + r.value, 0);
-  const selectedRow = rows.find((r) => r.symbol === selected);
   const stocks = rows.filter((r) => r.symbol !== CASH);
   const largest = [...stocks].sort((a, b) => b.value - a.value)[0];
   const sectors = Object.entries(
@@ -130,7 +134,6 @@ export function App() {
         : feed.transport === 'connecting'
           ? 'Connecting'
           : 'Feed offline';
-  const scenarioTotal = scenarioValue(rows, shocks);
   const currentTitle = NAV.find((n) => n.id === view)!.label;
   useEffect(() => {
     document.title = `${currentTitle} | Melt`;
@@ -147,18 +150,113 @@ export function App() {
       setToast(e instanceof Error ? e.message : 'This action could not be completed.');
     }
   }
-  function stage(source: string, target: string) {
+  const [expanded, setExpanded] = useState(false);
+  const [mode, setMode] = useState<Display>('Value');
+  const [inspect, setInspect] = useState<string | null>(null);
+  const [preview, setPreview] = useState(false);
+  const [pour, setPour] = useState<Draft | null>(null);
+  const spaceRoute = useRef<{ route: string; percent: number } | null>(null);
+  const canReset = STARTER.every((p) => usableQuote(feed.quotes[p.symbol], now));
+  const amount =
+    weight === null
+      ? inputAmount
+      : complete
+        ? amountForTarget(total, rows.find((r) => r.symbol === to)?.value ?? 0, weight)
+        : '';
+  function setAmount(dollars: string) {
+    spaceRoute.current = null;
+    setWeight(null);
+    setInputAmount(dollars);
+  }
+  const draft = pour ?? { from, to, amount };
+  const projection =
+    (preview || pour) && complete ? project(rows, portfolio, feed.quotes, draft) : null;
+  const previous = complete
+    ? rows.reduce(
+        (s, r) =>
+          s +
+          (r.symbol === CASH
+            ? r.value
+            : Number(r.shares) * (feed.quotes[r.symbol]?.previousClose ?? 0)),
+        0,
+      )
+    : 0;
+  const delta = complete && Math.abs(total - previous) > 0.005 ? total - previous : 0;
+  useEffect(() => {
+    if (!expanded) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) setExpanded(false);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [expanded]);
+  function navigate(next: View) {
+    setPour(null);
+    setView(next);
+    spaceRoute.current = null;
+    setExpanded(false);
+    setInspect(null);
+    if (next !== 'scenarios' && next !== 'sandbox') setPreview(false);
+    window.scrollTo(0, 0);
+  }
+  function refresh() {
+    if (demo) return;
+    void fetch('/api/refresh', { method: 'POST' })
+      .then((r) => setToast(r.ok ? 'Quote refresh requested.' : 'Quote refresh failed.'))
+      .catch(() => setToast('The data service is unavailable.'));
+  }
+  function undoLast() {
+    if (!portfolio) return;
+    attempt(() => {
+      const next = undo(portfolio);
+      setPortfolio(next);
+      setPreview(false);
+      spaceRoute.current = null;
+      setToast('Transfer undone. Original quantities restored.');
+    });
+  }
+  function choose(symbol: string) {
+    spaceRoute.current = null;
+    if (weight !== null) setAmount(Number(amount) > 0 ? amount : '');
+    setSelected(symbol);
+    setFrom(symbol);
+    setPreview(false);
+    if (symbol === to) setTo(symbol === CASH ? (stocks[0]?.symbol ?? CASH) : CASH);
+  }
+  function focusTicket() {
+    requestAnimationFrame(() => {
+      document.getElementById('amount')?.focus({ preventScroll: true });
+      if (window.innerWidth < 960)
+        document.querySelector('.transfer-ticket')?.scrollIntoView({
+          block: 'center',
+          behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+        });
+    });
+  }
+  function stage(source: string, target: string, pct: number, repeat: boolean) {
+    const route = source + '-' + target;
+    const value = rows.find((r) => r.symbol === source)?.value ?? 0;
+    if (!value) return;
+    const prior = repeat && spaceRoute.current?.route === route ? spaceRoute.current.percent : 0;
+    const percent = Math.min(100, prior + pct);
+    const next = fractionAmount(value, percent);
     setFrom(source);
     setTo(target);
     setSelected(source);
-    const value = rows.find((r) => r.symbol === source)?.value ?? 0;
-    setAmount(new Decimal(value).mul(0.05).toDecimalPlaces(2, Decimal.ROUND_DOWN).toFixed(2));
-    document.getElementById('amount')?.focus({ preventScroll: true });
-    if (window.innerWidth < 900)
-      document.getElementById('transfer-title')?.scrollIntoView({
-        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
-        block: 'center',
-      });
+    setAmount(next);
+    if (repeat) spaceRoute.current = { route, percent };
+    setExpanded(false);
+    setPreview(true);
+    if (!repeat) focusTicket();
+    else
+      setToast(
+        (next === 'ALL' ? money(value) : money(Number(next))) +
+          ' staged from ' +
+          source +
+          ' to ' +
+          target +
+          '.',
+      );
   }
   function openReview() {
     setReviewError('');
@@ -182,6 +280,8 @@ export function App() {
         review.at,
       );
       setPortfolio(updated);
+      setPreview(false);
+      spaceRoute.current = null;
       setBurst({ from: review.from, to: review.to, id: updated.events[0].id });
       setToast(
         `${money(Number(updated.events[0].amount))} moved from ${review.from} to ${review.to}.`,
@@ -203,12 +303,12 @@ export function App() {
         r.price,
         r.value.toFixed(2),
         r.weight.toFixed(4),
-        feed.quotes[r.symbol] ? new Date(feed.quotes[r.symbol].tradeAt).toISOString() : '',
+        feed.quotes[r.symbol]?.tradeAt ? new Date(feed.quotes[r.symbol].tradeAt).toISOString() : '',
       ]),
     ]
       .map((row) => row.map(csvCell).join(','))
       .join('\n');
-    download('melt-holdings.csv', body, 'text/csv');
+    download(practice ? 'melt-practice-holdings.csv' : 'melt-holdings.csv', body, 'text/csv');
     setToast('Holdings exported.');
   }
   async function readImport(file?: File) {
@@ -228,658 +328,488 @@ export function App() {
 
   return (
     <>
-      <a href="#main" className="skip-link">
+      <a inert={expanded} href="#main" className="skip-link">
         Skip to workspace
       </a>
-      <header className="app-header">
-        <a
-          className="brand"
-          href="#"
-          onClick={(e) => {
-            e.preventDefault();
-            setView('sandbox');
-          }}
-          aria-label="Melt home"
-        >
-          <Droplets size={29} strokeWidth={1.7} />
-          <span>
-            melt<span className="brand-dot">.</span>
-          </span>
-        </a>
-        <nav className="main-nav" aria-label="Workspace">
-          {NAV.map((n) => (
+      <header inert={expanded} className="app-header">
+        <div className="header-inner">
+          <a
+            className="brand"
+            href="#"
+            aria-label="Melt home"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate('sandbox');
+            }}
+          >
+            <img src={import.meta.env.BASE_URL + 'melt.svg'} width="37" height="32" alt="" />
+            Melt
+          </a>
+          <nav className="main-nav" aria-label="Workspace">
+            {NAV.map((n) => (
+              <button
+                key={n.id}
+                className={view === n.id ? 'active' : ''}
+                aria-current={view === n.id ? 'page' : undefined}
+                onClick={() => navigate(n.id)}
+              >
+                <n.icon size={17} />
+                {n.label}
+              </button>
+            ))}
+          </nav>
+          <div className="header-end">
             <button
-              key={n.id}
-              aria-current={view === n.id ? 'page' : undefined}
-              className={view === n.id ? 'active' : ''}
-              onClick={() => setView(n.id)}
+              className="feed-status"
+              onClick={() => setModal('feed')}
+              title="Market data and quote status"
             >
-              <n.icon size={16} />
-              <span>{n.label}</span>
+              <i
+                className={
+                  practice
+                    ? 'demo-dot'
+                    : !complete || stale
+                      ? 'pending-dot'
+                      : feed.market === 'open'
+                        ? 'open-dot'
+                        : 'closed-dot'
+                }
+              />
+              {practice
+                ? 'Practice prices'
+                : !complete
+                  ? feed.error
+                    ? 'Feed unavailable'
+                    : 'Connecting'
+                  : stale
+                    ? 'Stale quotes'
+                    : feed.market === 'closed'
+                      ? 'Market closed'
+                      : feed.market === 'open'
+                        ? 'Market open'
+                        : 'Market status'}
+              <ChevronDown size={13} />
             </button>
-          ))}
-        </nav>
-        <div className="header-end">
-          <span className="sandbox-badge">
-            <span /> Paper portfolio
-          </span>
-          <IconButton label="Workspace settings" onClick={() => setModal('settings')}>
-            <Settings2 size={19} />
-          </IconButton>
-          <span className="avatar" aria-label="Personal workspace">
-            P
-          </span>
+            <IconButton label="Workspace settings" onClick={() => setModal('settings')}>
+              <Settings2 size={19} />
+            </IconButton>
+            <button
+              className="avatar"
+              title="Portfolio performance"
+              aria-label="Portfolio performance"
+              disabled={!complete}
+              onClick={() => setModal('performance')}
+            >
+              <Wallet size={18} />
+            </button>
+          </div>
         </div>
       </header>
       <main id="main" tabIndex={-1}>
-        <div className="page-heading">
-          <div>
-            <div className="eyebrow">
-              PERSONAL WORKSPACE <span>/</span> USD
-            </div>
+        <section inert={expanded} className="summary" aria-label="Portfolio summary">
+          <div className="summary-primary">
             <h1>
               {view === 'sandbox'
-                ? 'Portfolio sandbox'
+                ? 'Portfolio value'
                 : view === 'holdings'
                   ? 'Your holdings'
-                  : view === 'scenarios'
-                    ? 'What if the market moves?'
-                    : 'Transfer activity'}
+                  : view === 'activity'
+                    ? 'Transfer activity'
+                    : 'Scenarios'}
             </h1>
-          </div>
-          <div className="page-actions">
-            <button className="button secondary" onClick={exportCSV} disabled={!complete}>
-              <ArrowDownToLine size={16} /> Export
-            </button>
-            <button
-              className="button primary"
-              onClick={() => setModal('add')}
-              disabled={!portfolio || portfolio.positions.length >= 12}
-            >
-              <Plus size={17} /> Add stock
-            </button>
-          </div>
-        </div>
-        <section className="metrics" aria-label="Portfolio summary">
-          <div className="total-metric">
-            <span className="metric-label">Portfolio value</span>
             <div className="total-value" data-testid="portfolio-total">
               {complete ? money(total) : '—'}
               <span>USD</span>
             </div>
-            <span
-              className={
-                complete && total >= 25000 ? 'positive metric-caption' : 'muted metric-caption'
-              }
+            <button
+              className="performance"
+              disabled={!complete}
+              onClick={() => setModal('performance')}
             >
-              {complete
-                ? `${money(total - 25000)} (${percent((total / 25000 - 1) * 100)})`
-                : '$25,000 starting capital'}
-              <span className="muted"> {complete ? 'since start' : '· awaiting quotes'}</span>
-            </span>
+              {complete ? (
+                <>
+                  <span className={delta >= 0 ? 'positive' : 'negative'}>
+                    {delta >= 0 ? <ArrowUpRight size={15} /> : <ArrowDownRight size={15} />}
+                    {delta >= 0 ? '+' : ''}
+                    {money(delta)} ({percent(previous ? (delta / previous) * 100 : 0)})
+                  </span>
+                  vs. prev close
+                </>
+              ) : (
+                '$25,000 starting capital'
+              )}
+            </button>
           </div>
-          <div className="metric">
-            <span className="metric-label">Invested capital</span>
-            <strong>{complete ? money(total - Number(portfolio?.cash ?? 0), 0) : '—'}</strong>
-            <span className="metric-caption muted">{stocks.length || 5} stock positions</span>
+          <div className="minor">
+            <span>
+              <BriefcaseBusiness size={15} /> Invested
+            </span>
+            <strong>{complete ? money(total - Number(portfolio?.cash)) : '—'}</strong>
           </div>
-          <div className="metric">
-            <span className="metric-label">Available cash</span>
-            <strong>{portfolio ? money(Number(portfolio.cash), 0) : '—'}</strong>
-            <span className="metric-caption muted">
-              {complete
-                ? `${((Number(portfolio?.cash) / total) * 100).toFixed(1)}% of portfolio`
-                : 'US Dollar'}
+          <div className="minor">
+            <span>
+              <Wallet size={15} /> Available cash
             </span>
+            <strong>{portfolio ? money(Number(portfolio.cash)) : '—'}</strong>
           </div>
-          <div className="metric concentration-metric">
-            <span className="metric-label">
-              Largest position{' '}
-              <CircleHelp size={12}>
-                <title>Individual position concentration, not a risk score</title>
-              </CircleHelp>
-            </span>
-            <strong>
-              {complete && largest ? `${largest.weight.toFixed(1)}%` : '—'}
-              <span className="ticker-tag">{largest?.symbol ?? 'AAPL'}</span>
-            </strong>
-            <span className="metric-caption muted">
-              {complete ? largest?.name : 'Awaiting allocation'}
-            </span>
+          <div className="page-actions">
+            <button
+              className="button secondary"
+              aria-label="Export"
+              title="Export holdings as CSV"
+              onClick={exportCSV}
+              disabled={!complete}
+            >
+              <ArrowDownToLine size={16} />
+              <span aria-hidden="true" className="sr-only">
+                CSV
+              </span>{' '}
+              Export
+            </button>
+            <button
+              title="Add stock"
+              className="button primary"
+              onClick={() => setModal('add')}
+              disabled={!portfolio || portfolio.positions.length >= 12}
+            >
+              <Plus size={17} />
+              Add stock
+            </button>
           </div>
         </section>
-        {(feed.error || storageError) && (
-          <div className="notice" role="status">
+        {(storageError || feed.error || (portfolio && stale)) && (
+          <div className="notice" inert={expanded} role="status">
             <WifiOff size={16} />
-            <span>{storageError || feed.error}</span>
-            <IconButton
-              label="Retry market data"
-              onClick={() => {
-                void fetch('/api/refresh', { method: 'POST' }).catch(() =>
-                  setToast('The data service is unavailable.'),
-                );
-              }}
-            >
-              <RefreshCw size={16} />
-            </IconButton>
-          </div>
-        )}
-        {portfolio && stale && !feed.error && (
-          <div className="notice" role="status">
-            <Activity size={16} />
-            <span>Some quotes are stale or missing. Affected transfers are paused.</span>
+            <span>
+              {storageError ||
+                feed.error ||
+                'Some quotes are stale or missing. Affected transfers are paused.'}
+            </span>
+            {storageError ? (
+              <button className="text-button" onClick={() => setModal('settings')}>
+                Recovery
+              </button>
+            ) : (
+              <IconButton label="Retry market data" onClick={refresh}>
+                <RefreshCw size={16} />
+              </IconButton>
+            )}
           </div>
         )}
 
         {view === 'sandbox' && (
-          <div className="workspace-grid">
+          <div className={'workspace-grid' + (expanded ? ' expanded' : '')}>
             <section className="field-section">
               <div className="field-toolbar">
                 <div className="section-heading">
-                  <h2>Allocation field</h2>
-                  <span className="count-badge">{rows.length || 6} assets</span>
+                  <h2>{projection ? 'Transfer preview' : 'Allocation map'}</h2>
+                  {projection ? (
+                    <IconButton label="Close preview" onClick={() => setPreview(false)}>
+                      <X size={16} />
+                    </IconButton>
+                  ) : (
+                    <span className="count-badge">{rows.filter((r) => r.value > 0).length}</span>
+                  )}
                 </div>
                 <div className="field-tools">
+                  <div className="modes" aria-label="Blob labels" role="group">
+                    {(['Value', 'Weight', 'Day change'] as const).map((m) => (
+                      <button key={m} onClick={() => setMode(m)} aria-pressed={mode === m}>
+                        {m}
+                      </button>
+                    ))}
+                  </div>
                   <IconButton
                     label={paused ? 'Resume motion' : 'Pause motion'}
-                    pressed={paused}
                     onClick={() => setPaused((p) => !p)}
+                    pressed={paused}
                   >
-                    {paused ? <Play size={15} /> : <Pause size={15} />}
+                    {paused ? <Play size={16} /> : <Pause size={16} />}
                   </IconButton>
-                  <IconButton label="Recenter field" onClick={() => setResetField((n) => n + 1)}>
-                    <Maximize2 size={16} />
+                  <IconButton
+                    label={expanded ? 'Exit expanded map' : 'Expand map'}
+                    onClick={() => setExpanded((p) => !p)}
+                  >
+                    {expanded ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
                   </IconButton>
-                  <span className="toolbar-divider" />
-                  <Grid2X2 size={15} />
-                  <span className="muted small-text">Value</span>
                 </div>
               </div>
               <BlobField
                 rows={complete ? rows : []}
-                selected={selected}
-                onSelect={(symbol) => {
-                  setSelected(symbol);
-                  setFrom(symbol);
-                  if (symbol === to) setTo(symbol === CASH ? (stocks[0]?.symbol ?? 'AAPL') : CASH);
-                }}
+                selected={pour?.from ?? selected}
+                onFlow={setPour}
+                source={from}
+                onSelect={choose}
                 onPour={stage}
                 paused={paused}
-                reset={resetField}
+                mode={mode}
                 burst={burst}
+                preview={projection}
+                practiceAvailable={!practice && !!feed.error && !storageError}
+                onPractice={switchFeed}
               />
               <div className="asset-legend" aria-label="Select a holding">
-                {rows.map((r) => (
+                {(projection ?? rows).map((r) => (
                   <button
                     key={r.symbol}
-                    className={selected === r.symbol ? 'selected' : ''}
-                    aria-pressed={selected === r.symbol}
-                    onClick={() => {
-                      setSelected(r.symbol);
-                      setFrom(r.symbol);
-                      if (r.symbol === to)
-                        setTo(r.symbol === CASH ? (stocks[0]?.symbol ?? 'AAPL') : CASH);
-                    }}
+                    aria-pressed={(pour?.from ?? selected) === r.symbol}
+                    onClick={() => choose(r.symbol)}
                   >
-                    <span style={{ background: r.color }} />
+                    <i style={{ background: r.color }} />
                     {r.symbol === CASH ? 'Cash' : r.symbol}
-                    <small>{complete ? `${r.weight.toFixed(1)}%` : '—'}</small>
+                    <small>{complete ? r.weight.toFixed(1) + '%' : '—'}</small>
                   </button>
                 ))}
-              </div>
-              <AllocationBar rows={complete ? rows : []} />
-              <div className="field-detail">
-                {selectedRow ? (
-                  <>
-                    <StockMark row={selectedRow} small />
-                    <strong>{selectedRow.name}</strong>
-                    <span className="muted">
-                      {selectedRow.symbol === CASH
-                        ? 'USD balance'
-                        : `${sharesText(selectedRow.shares)} shares`}
-                    </span>
-                    <span className="detail-price">
-                      {selectedRow.price !== null ? money(selectedRow.price) : 'Unpriced'}
-                    </span>
-                    <Change value={selectedRow.changePct} />
-                  </>
-                ) : (
-                  <span className="muted">Finnhub · Real market prices</span>
-                )}
               </div>
             </section>
             <TransferTicket
               portfolio={portfolio}
               quotes={feed.quotes}
               rows={rows}
-              from={from}
-              to={to}
-              amount={amount}
-              setFrom={setFrom}
-              setTo={setTo}
+              {...draft}
+              busy={!!pour}
+              weight={pour ? null : weight}
+              setWeight={(v) => {
+                spaceRoute.current = null;
+                setWeight(v);
+              }}
+              setRoute={(source, target) => {
+                setSelected(source);
+                setFrom(source);
+                setTo(target);
+                setAmount(amount === 'ALL' || Number(amount) > 0 ? amount : '');
+              }}
               setAmount={setAmount}
               onReview={openReview}
+              onUndo={undoLast}
+              previewing={!!projection}
+              onStress={() => navigate('scenarios')}
+              onPreview={() => setPreview(true)}
+              onDismiss={() => setPreview(false)}
             />
           </div>
         )}
-
-        {view === 'holdings' && (
-          <section className="holdings-section">
-            <div className="section-toolbar">
-              <h2>
-                Positions <span className="count-badge">{rows.length}</span>
-              </h2>
-              <div className="search-input compact">
-                <Search size={15} />
-                <label htmlFor="holdings-search" className="sr-only">
-                  Filter holdings
-                </label>
-                <input
-                  id="holdings-search"
-                  placeholder="Find a holding"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="table-scroll">
-              <table>
-                <caption className="sr-only">
-                  Holdings with latest price, daily quote change, fractional shares and allocation
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">
-                      <button onClick={() => setSort('symbol')}>
-                        Asset {sort === 'symbol' && <Check size={12} />}
-                      </button>
-                    </th>
-                    <th scope="col">Price</th>
-                    <th scope="col">Day change</th>
-                    <th scope="col">Shares</th>
-                    <th scope="col">
-                      <button onClick={() => setSort('value')}>
-                        Market value {sort === 'value' && <Check size={12} />}
-                      </button>
-                    </th>
-                    <th scope="col">Weight</th>
-                    <th scope="col">
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...rows]
-                    .filter((r) =>
-                      `${r.symbol} ${r.name}`.toLowerCase().includes(search.toLowerCase()),
-                    )
-                    .sort((a, b) =>
-                      sort === 'value' ? b.value - a.value : a.symbol.localeCompare(b.symbol),
-                    )
-                    .map((r) => (
-                      <tr key={r.symbol}>
-                        <th scope="row">
-                          <div className="asset-cell">
-                            <StockMark row={r} />
-                            <span>
-                              <strong>{r.symbol}</strong>
-                              <small>{r.name}</small>
-                            </span>
-                          </div>
-                        </th>
-                        <td>{r.price !== null ? money(r.price) : '—'}</td>
-                        <td>
-                          <Change value={r.changePct} />
-                        </td>
-                        <td className="numeric muted">
-                          {r.symbol === CASH ? '—' : sharesText(r.shares)}
-                        </td>
-                        <td className="numeric">{r.quoted ? money(r.value) : 'Unpriced'}</td>
-                        <td>
-                          <div className="weight-cell">
-                            <span>{complete ? `${r.weight.toFixed(1)}%` : '—'}</span>
-                            <div>
-                              <span style={{ width: `${r.weight}%`, background: r.color }} />
-                            </div>
-                          </div>
-                        </td>
-                        <td>
-                          <div className="row-actions">
-                            <IconButton
-                              label={`Move capital from ${r.symbol}`}
-                              onClick={() => {
-                                setView('sandbox');
-                                setFrom(r.symbol);
-                                setSelected(r.symbol);
-                                setTo(r.symbol === CASH ? (stocks[0]?.symbol ?? 'AAPL') : CASH);
-                              }}
-                            >
-                              <ArrowUpRight size={16} />
-                            </IconButton>
-                            {r.symbol !== CASH && r.shares === '0' && (
-                              <IconButton
-                                label={`Remove ${r.symbol}`}
-                                onClick={() =>
-                                  attempt(() => setPortfolio(removePosition(portfolio!, r.symbol)))
-                                }
-                              >
-                                <Trash2 size={15} />
-                              </IconButton>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-            </div>
-            {!rows.length && (
-              <p className="empty-text">Your holdings will appear when opening quotes arrive.</p>
-            )}
-            <div className="holdings-summary">
-              <span>Portfolio total</span>
-              <strong>{complete ? money(total) : 'Unpriced'}</strong>
-            </div>
-          </section>
+        {!expanded && (view === 'sandbox' || view === 'holdings') && (
+          <Positions
+            key={view}
+            rows={rows}
+            quotes={feed.quotes}
+            compact={view === 'sandbox'}
+            onAll={() => navigate('holdings')}
+            onMove={(row) => {
+              navigate('sandbox');
+              setPreview(false);
+              const source = row.value
+                ? row
+                : Number(portfolio?.cash)
+                  ? rows.find((r) => r.symbol === CASH)
+                  : largest;
+              const symbol = source?.symbol ?? CASH;
+              setTo(
+                !row.value ? row.symbol : row.symbol === CASH ? (stocks[0]?.symbol ?? CASH) : CASH,
+              );
+              setFrom(symbol);
+              setSelected(symbol);
+              setAmount(fractionAmount(source?.value ?? 0, 10));
+              focusTicket();
+            }}
+            onRemove={(symbol) =>
+              attempt(() => {
+                const next = removePosition(portfolio!, symbol);
+                setPortfolio(next);
+                if (symbol === from || symbol === to) {
+                  setSelected('');
+                  setFrom(CASH);
+                  setTo(next.positions[0]?.symbol ?? CASH);
+                  setAmount('500.00');
+                  setPreview(false);
+                }
+                setToast(symbol + ' removed.');
+              })
+            }
+            onAdd={() => setModal('add')}
+            selected={inspect}
+            inspect={setInspect}
+          />
         )}
-
         {view === 'scenarios' && (
-          <div className="scenario-layout">
-            <section className="scenario-controls">
-              <div className="section-toolbar">
-                <div>
-                  <h2>Price shocks</h2>
-                  <span className="muted small-text">
-                    Hypothetical · Current holdings held constant
-                  </span>
-                </div>
-                <IconButton label="Reset scenario" onClick={() => setShocks({})}>
-                  <RotateCcw size={17} />
-                </IconButton>
-              </div>
-              <div className="scenario-presets">
-                <button
-                  className="button secondary"
-                  onClick={() => setShocks(Object.fromEntries(stocks.map((r) => [r.symbol, -10])))}
-                  disabled={!complete}
-                >
-                  Market −10%
-                </button>
-                <button
-                  className="button secondary"
-                  onClick={() => setShocks(Object.fromEntries(stocks.map((r) => [r.symbol, 10])))}
-                  disabled={!complete}
-                >
-                  Market +10%
-                </button>
-                <button
-                  className="button secondary"
-                  onClick={() =>
-                    setShocks(
-                      Object.fromEntries(
-                        stocks.map((r) => [r.symbol, r.sector === 'Technology' ? -20 : 0]),
-                      ),
-                    )
+          <Scenarios
+            current={rows}
+            shocks={shocks}
+            setShocks={setShocks}
+            draft={
+              projection
+                ? {
+                    rows: projection,
+                    from: draft.from,
+                    to: draft.to,
+                    amount:
+                      draft.amount === 'ALL'
+                        ? rows.find((r) => r.symbol === draft.from)!.value
+                        : Number(draft.amount),
                   }
-                  disabled={!complete}
-                >
-                  Technology −20%
-                </button>
-              </div>
-              {stocks.map((r) => (
-                <div className="shock-row" key={r.symbol}>
-                  <div className="shock-label">
-                    <StockMark row={r} small />
-                    <label htmlFor={`shock-${r.symbol}`}>
-                      {r.symbol}
-                      <small>{r.name}</small>
-                    </label>
-                    <output
-                      htmlFor={`shock-${r.symbol}`}
-                      className={(shocks[r.symbol] ?? 0) < 0 ? 'negative' : 'positive'}
-                    >
-                      {percent(shocks[r.symbol] ?? 0)}
-                    </output>
-                  </div>
-                  <input
-                    id={`shock-${r.symbol}`}
-                    type="range"
-                    min="-50"
-                    max="50"
-                    step="1"
-                    value={shocks[r.symbol] ?? 0}
-                    onChange={(e) =>
-                      setShocks((s) => ({ ...s, [r.symbol]: Number(e.target.value) }))
-                    }
-                    disabled={!complete}
-                  />
-                  <div className="range-scale">
-                    <span>−50%</span>
-                    <span>0%</span>
-                    <span>+50%</span>
-                  </div>
-                </div>
-              ))}
-            </section>
-            <aside className="scenario-result">
-              <span className="eyebrow">HYPOTHETICAL OUTCOME</span>
-              <h2>{complete ? money(scenarioTotal) : '—'}</h2>
-              <span className={scenarioTotal >= total ? 'positive' : 'negative'}>
-                {complete
-                  ? `${money(scenarioTotal - total)} (${percent(total ? (scenarioTotal / total - 1) * 100 : 0)})`
-                  : 'Awaiting prices'}
-              </span>
-              <div className="scenario-comparison">
-                {rows.map((r) => (
-                  <div key={r.symbol}>
-                    <span>{r.symbol}</span>
-                    <div className="comparison-track">
-                      <span style={{ width: `${r.weight}%`, background: r.color + '50' }} />
-                      <span
-                        style={{
-                          width: `${Math.min(100, r.weight * (1 + (shocks[r.symbol] ?? 0) / 100))}%`,
-                          background: r.color,
-                        }}
-                      />
-                    </div>
-                    <strong>
-                      {money(
-                        r.value * (1 + (r.symbol === CASH ? 0 : (shocks[r.symbol] ?? 0)) / 100),
-                        0,
-                      )}
-                    </strong>
-                  </div>
-                ))}
-              </div>
-              <div className="scenario-key">
-                <span>
-                  <i className="key-before" />
-                  Current
-                </span>
-                <span>
-                  <i />
-                  Scenario
-                </span>
-              </div>
-              <p className="modal-note">
-                Price-shock estimate, not a forecast. No trades, correlations, dividends, taxes, or
-                fees. Cash is unchanged.
-              </p>
-            </aside>
-          </div>
+                : null
+            }
+            onBack={() => {
+              navigate('sandbox');
+              focusTicket();
+            }}
+          />
         )}
 
         {view === 'activity' && (
-          <section className="activity-section">
-            <div className="section-toolbar">
-              <h2>
-                Transfer journal{' '}
-                <span className="count-badge">{portfolio?.events.length ?? 0}</span>
-              </h2>
-              <button
-                className="button secondary"
-                disabled={!portfolio?.events.some((e) => !e.undone)}
-                onClick={() =>
-                  attempt(() => {
-                    setPortfolio(undo(portfolio!));
-                    setToast('The last transfer was undone. Original share quantities restored.');
-                  })
-                }
-              >
-                <RotateCcw size={15} /> Undo last transfer
-              </button>
-            </div>
-            {portfolio?.events.length ? (
-              <div className="table-scroll">
-                <table>
-                  <caption className="sr-only">Virtual transfer history</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Transfer</th>
-                      <th scope="col">Time</th>
-                      <th scope="col">Amount</th>
-                      <th scope="col">Units received</th>
-                      <th scope="col">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {portfolio.events.map((e) => (
-                      <tr key={e.id}>
-                        <th scope="row">
-                          <span className="journal-route">
-                            {e.from}
-                            <ArrowRight size={15} />
-                            {e.to}
-                          </span>
-                        </th>
-                        <td className="muted">{dateLabel(e.at)}</td>
-                        <td>{money(Number(e.amount))}</td>
-                        <td className="numeric muted">
-                          {sharesText(e.toUnits)} {e.to === CASH ? 'USD' : 'shares'}
-                        </td>
-                        <td>
-                          <span
-                            className={e.undone ? 'event-status muted' : 'event-status positive'}
-                          >
-                            {e.undone ? 'Inactive' : 'Completed'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="journal-empty">
-                <History size={38} strokeWidth={1} />
-                <h3>No transfers yet</h3>
-                <p>Your portfolio starts here.</p>
-                <button className="button secondary" onClick={() => setView('sandbox')}>
-                  Open sandbox <ArrowRight size={16} />
-                </button>
-              </div>
-            )}
-          </section>
+          <Activity portfolio={portfolio} onUndo={undoLast} onSandbox={() => navigate('sandbox')} />
         )}
 
-        <section className="bottom-band">
-          <div>
-            <div className="section-heading">
-              <h2>Exposure</h2>
-              <span className="muted small-text">By sector</span>
+        {view === 'holdings' && (
+          <section className="exposure">
+            <h2>Sector exposure</h2>
+            <div className="sector-bar">
+              {sectors.map(([sector, weight], i) => (
+                <div
+                  key={sector}
+                  style={{
+                    background: sectorColors[i],
+                    width: weight + '%',
+                  }}
+                />
+              ))}
             </div>
-            <div className="exposure-list">
-              {sectors.length ? (
-                sectors.map(([sector, weight], i) => (
-                  <div key={sector}>
-                    <span>
-                      <i
-                        style={{
-                          background: ['#b4e89b', '#baa9ec', '#b4bdba', '#8ebbef', '#f5a58e'][
-                            i % 5
-                          ],
-                        }}
-                      />
-                      {sector}
-                    </span>
-                    <strong>{complete ? `${weight.toFixed(1)}%` : '—'}</strong>
-                  </div>
-                ))
-              ) : (
-                <span className="muted">Awaiting opening quotes</span>
-              )}
+            <div className="sectors">
+              {sectors.map(([sector, weight], i) => (
+                <div key={sector}>
+                  <i
+                    style={{
+                      background: sectorColors[i],
+                    }}
+                  />
+                  {sector} <strong>{complete ? weight.toFixed(1) + '%' : '—'}</strong>
+                </div>
+              ))}
             </div>
-          </div>
-          <div className="recent-transfer">
-            <div className="section-heading">
-              <h2>Last move</h2>
-              <button className="text-button" onClick={() => setView('activity')}>
-                View activity <ArrowUpRight size={14} />
-              </button>
-            </div>
-            {portfolio?.events[0] ? (
-              <div className="last-move">
-                <span className="move-icon">
-                  <ArrowUpRight size={20} />
-                </span>
-                <span>
-                  <strong>
-                    {portfolio.events[0].from} <ArrowRight size={12} /> {portfolio.events[0].to}
-                  </strong>
-                  <small>
-                    {dateLabel(portfolio.events[0].at)} ·{' '}
-                    {portfolio.events[0].undone ? 'Inactive' : 'Completed'}
-                  </small>
-                </span>
-                <strong>{money(Number(portfolio.events[0].amount))}</strong>
-              </div>
-            ) : (
-              <div className="last-move">
-                <span className="move-icon">
-                  <Droplets size={20} />
-                </span>
-                <span>
-                  <strong>A fresh start</strong>
-                  <small>
-                    {portfolio
-                      ? 'Portfolio funded with $25,000 virtual USD'
-                      : 'Waiting for opening quotes'}
-                  </small>
-                </span>
-              </div>
-            )}
-          </div>
-        </section>
-        <footer className="app-footer">
-          <div>
-            <span className={`feed-dot ${feed.transport === 'offline' ? 'offline' : ''}`} />
-            {feed.transport === 'offline' ? <WifiOff size={12} /> : <Wifi size={12} />}
-            <span>Finnhub · {feedLabel}</span>
-            <span className="footer-divider">/</span>
-            <span>
-              {feed.market === 'open'
-                ? 'US market open'
-                : feed.market === 'closed'
-                  ? 'US market closed'
-                  : 'Market session unconfirmed'}
-            </span>
-          </div>
-          <div>
-            <span
-              title={
-                quoteTimes.length
-                  ? `Oldest last trade: ${new Date(Math.min(...quoteTimes)).toLocaleString()}`
-                  : undefined
-              }
-            >
-              {checkedAgo === null ? 'No quotes yet' : `Quotes checked ${checkedAgo}s ago`}
-            </span>
-            <span className="footer-divider">/</span>
-            <ShieldCheck size={12} />
-            <span>Local sandbox</span>
-          </div>
+          </section>
+        )}
+        <footer inert={expanded} className="app-footer">
+          <span>
+            <ShieldCheck size={14} />
+            Paper portfolio · {practice ? 'Practice prices' : 'Virtual USD'}
+          </span>
+          <button className="text-button" onClick={() => setModal('feed')}>
+            <Radio size={14} />
+            {practice ? 'Practice data' : 'Finnhub · ' + feedLabel}
+          </button>
         </footer>
       </main>
+      {modal === 'performance' && (
+        <Modal title="Portfolio performance" onClose={() => setModal(null)}>
+          <dl className="detail-list">
+            <div>
+              <dt>Portfolio value</dt>
+              <dd>{money(total)}</dd>
+            </div>
+            <div>
+              <dt>Initial funding</dt>
+              <dd>$25,000.00</dd>
+            </div>
+            <div>
+              <dt>Since start</dt>
+              <dd>
+                {money(total - 25000)} ({percent((total / 25000 - 1) * 100)})
+              </dd>
+            </div>
+            <div>
+              <dt>At previous close</dt>
+              <dd>{money(previous)}</dd>
+            </div>
+            <div>
+              <dt>Change vs. close</dt>
+              <dd>
+                {money(delta)} ({percent(previous ? (delta / previous) * 100 : 0)})
+              </dd>
+            </div>
+            <div>
+              <dt>Largest stock position</dt>
+              <dd>
+                {largest?.value ? largest.symbol + ' · ' + largest.weight.toFixed(1) + '%' : '—'}
+              </dd>
+            </div>
+          </dl>
+          <p className="modal-note">
+            The close comparison values your current share quantities at each stock’s previous
+            close. It excludes changes to your holdings during the day.
+          </p>
+        </Modal>
+      )}
+      {modal === 'feed' && (
+        <Modal title="Market data" onClose={() => setModal(null)}>
+          {practice ? (
+            <p className="confirm-copy">
+              {demo
+                ? 'This demo uses fixed sample prices. Your virtual portfolio is saved in this browser. Market quotes are available in the local app.'
+                : 'Practice uses fixed sample prices and a separate paper portfolio. Your Finnhub workspace stays on this device.'}
+            </p>
+          ) : (
+            <>
+              <dl className="detail-list">
+                <div>
+                  <dt>Finnhub</dt>
+                  <dd>{feedLabel}</dd>
+                </div>
+                <div>
+                  <dt>US market</dt>
+                  <dd>
+                    {feed.market === 'unknown'
+                      ? 'Unconfirmed'
+                      : feed.market === 'open'
+                        ? 'Open'
+                        : 'Closed'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Oldest quote check</dt>
+                  <dd>{checkedAgo === null ? 'Unavailable' : checkedAgo + 's ago'}</dd>
+                </div>
+                <div>
+                  <dt>Latest trade</dt>
+                  <dd>{quoteTimes.length ? dateLabel(Math.max(...quoteTimes)) : 'Unavailable'}</dd>
+                </div>
+              </dl>
+              <p className="modal-note">
+                {feed.error ||
+                  'Finnhub supplies trades and recent quotes. Prices may be delayed depending on market hours and provider access.'}
+              </p>
+            </>
+          )}
+          <div className="modal-actions">
+            {!practice && (
+              <button
+                className="button secondary"
+                onClick={() => {
+                  refresh();
+                  setModal(null);
+                }}
+              >
+                <RefreshCw size={15} />
+                Refresh
+              </button>
+            )}
+            {demo ? (
+              <a
+                className="button primary"
+                href="https://github.com/PhillipVedder/melt-portfolio#quick-start"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Local setup <ArrowUpRight size={16} />
+              </a>
+            ) : (
+              <button className="button primary" onClick={switchFeed}>
+                {practice ? 'Return to Finnhub' : 'Open practice portfolio'}
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
       <input
         ref={fileRef}
         type="file"
@@ -896,12 +826,17 @@ export function App() {
           onAdd={(s) =>
             attempt(() => {
               setPortfolio(addPosition(portfolio, s));
+              const source = Number(portfolio.cash) ? CASH : (largest?.symbol ?? CASH);
               setTo(s.symbol);
-              setFrom(CASH);
-              setAmount('500.00');
+              setFrom(source);
+              setAmount(fractionAmount(rows.find((r) => r.symbol === source)?.value ?? 0, 10));
               setView('sandbox');
               setModal(null);
-              setToast(`${s.symbol} added. Awaiting its quote before funding.`);
+              setSelected(source);
+              setPreview(false);
+              setExpanded(false);
+              setToast(s.symbol + ' added to your holdings.');
+              focusTicket();
             })
           }
         />
@@ -920,11 +855,13 @@ export function App() {
           <dl className="detail-list">
             <div>
               <dt>Market data</dt>
-              <dd>Finnhub</dd>
+              <dd>{practice ? 'Practice prices' : 'Finnhub'}</dd>
             </div>
             <div>
               <dt>API key</dt>
-              <dd>{feed.configured ? 'Configured on server' : 'Not configured'}</dd>
+              <dd>
+                {practice ? 'Unused' : feed.configured ? 'Configured on server' : 'Not configured'}
+              </dd>
             </div>
             <div>
               <dt>Currency</dt>
@@ -940,7 +877,11 @@ export function App() {
             </div>
             <div>
               <dt>Last trade (oldest)</dt>
-              <dd>{quoteTimes.length ? dateLabel(Math.min(...quoteTimes)) : 'Unavailable'}</dd>
+              <dd>
+                {!practice && quoteTimes.length
+                  ? dateLabel(Math.min(...quoteTimes))
+                  : 'Unavailable'}
+              </dd>
             </div>
           </dl>
           <div className="settings-actions">
@@ -961,7 +902,10 @@ export function App() {
               className="button secondary"
               disabled={!portfolio}
               onClick={() => {
-                download('melt-backup.json', JSON.stringify(portfolio, null, 2));
+                download(
+                  practice ? 'melt-practice-backup.json' : 'melt-backup.json',
+                  JSON.stringify(portfolio, null, 2),
+                );
                 setToast('Portfolio backup exported.');
               }}
             >
@@ -976,23 +920,21 @@ export function App() {
             >
               <Upload size={16} /> Import backup
             </button>
-            <button
-              className="button secondary"
-              onClick={() => {
-                void fetch('/api/refresh', { method: 'POST' })
-                  .then(() => setToast('Quote refresh requested.'))
-                  .catch(() => setToast('The data service is unavailable.'));
-              }}
-            >
-              <RefreshCw size={16} /> Refresh quotes
-            </button>
+            {!demo && (
+              <button className="button secondary" onClick={switchFeed}>
+                <Radio size={16} />
+                {practice ? 'Use Finnhub' : 'Practice mode'}
+              </button>
+            )}
             <button className="button danger" onClick={() => setModal('reset')}>
               <RotateCcw size={16} /> Reset sandbox
             </button>
           </div>
           <p className="modal-note">
-            No real money, investment advice, brokerage access, or execution guarantees. Quote
-            availability depends on your Finnhub plan.
+            No real money, investment advice, brokerage access, or execution guarantees.
+            {demo
+              ? ' This demo uses fixed practice prices.'
+              : ' Quote availability depends on your Finnhub plan.'}
           </p>
         </Modal>
       )}
@@ -1002,11 +944,13 @@ export function App() {
             Your positions and transfer history will be replaced by a new $25,000 starter portfolio
             at current quotes. This cannot be undone.
           </p>
+          {!canReset && <p role="status">Waiting for fresh prices for all five starter stocks.</p>}
           <div className="modal-actions">
             <button className="button secondary" onClick={() => setModal(null)}>
               Cancel
             </button>
             <button
+              disabled={!canReset}
               className="button danger"
               onClick={() =>
                 attempt(() => {
@@ -1016,7 +960,8 @@ export function App() {
                   setFrom(CASH);
                   setTo('AAPL');
                   setAmount('500.00');
-                  setSelected('AAPL');
+                  setSelected('');
+                  setPreview(false);
                   setModal(null);
                   setToast('Sandbox reset to $25,000.');
                 })
@@ -1045,7 +990,9 @@ export function App() {
                 clearRecovery();
                 setFrom(CASH);
                 setTo(pendingImport.positions[0]?.symbol ?? CASH);
-                setSelected(pendingImport.positions[0]?.symbol ?? CASH);
+                setSelected('');
+                setPreview(false);
+                setAmount('500.00');
                 setShocks({});
                 setModal(null);
                 setPendingImport(null);

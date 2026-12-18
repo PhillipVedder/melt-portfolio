@@ -1,365 +1,341 @@
 import { useEffect, useRef, useState } from 'react';
-import { forceCollide, forceSimulation, forceX, forceY, type SimulationNodeDatum } from 'd3-force';
-import { CASH, money, type Holding } from './domain';
+import { fractionAmount, type Draft } from './marketView';
+import { money, type Holding } from './domain';
+import { pack, paint, type Body, type Display } from './liquid';
 
-type Blob = SimulationNodeDatum & {
-  symbol: string;
-  r: number;
-  targetR: number;
-  ax: number;
-  ay: number;
-  seed: number;
-};
 type Props = {
   rows: Holding[];
   selected: string;
+  source: string;
   onSelect: (symbol: string) => void;
-  onPour: (from: string, to: string) => void;
+  onFlow: (draft: Draft | null) => void;
+  onPour: (from: string, to: string, pct: number, repeat: boolean) => void;
   paused: boolean;
-  reset: number;
+  mode: Display;
   burst: { from: string; to: string; id: string } | null;
+  preview?: Holding[] | null;
+  practiceAvailable?: boolean;
+  onPractice?: () => void;
 };
-const anchor = [
-  [0.27, 0.4],
-  [0.65, 0.32],
-  [0.48, 0.68],
-  [0.82, 0.66],
-  [0.15, 0.77],
-  [0.84, 0.24],
-];
-
-export function BlobField({ rows, selected, onSelect, onPour, paused, reset, burst }: Props) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const nodesRef = useRef<Blob[]>([]);
-  const current = useRef({ rows, selected, onSelect, onPour, paused, burst });
-  current.current = { rows, selected, onSelect, onPour, paused, burst };
-  const [hover, setHover] = useState<string | null>(null);
-  const drag = useRef<{
-    from: string;
-    x: number;
-    y: number;
-    startX: number;
-    startY: number;
-    moved: boolean;
-  } | null>(null);
-  const hoverRef = useRef<string | null>(null);
-  const reduced = useRef(false);
-
+type Drag = {
+  id: number;
+  from: string;
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
+  target: string | null;
+  since: number;
+  percent: number;
+  origin: Body;
+  lastValue: number;
+};
+export function BlobField(props: Props) {
+  const latest = useRef(props);
+  latest.current = props;
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const nodes = useRef<Body[]>([]);
+  const hover = useRef<string | null>(null);
+  const drag = useRef<Drag | null>(null);
+  const [hint, setHint] = useState('');
+  const [target, setTarget] = useState<string | null>(null);
+  const previousBurst = useRef(props.burst?.id);
+  function aim(symbol: string | null) {
+    hover.current = symbol;
+    setTarget(symbol);
+  }
+  function clear() {
+    if (drag.current) latest.current.onFlow(null);
+    drag.current = null;
+    aim(null);
+    setHint('');
+  }
   useEffect(() => {
-    const media = matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => {
-      reduced.current = media.matches;
-    };
-    update();
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-  }, []);
-
-  useEffect(() => {
-    const canvas = canvasRef.current!;
-    const ctx = canvas.getContext('2d')!;
-    let width = 0,
-      height = 0,
+    const el = canvas.current!,
+      ctx = el.getContext('2d')!;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+    let w = 0,
+      h = 0,
       frame = 0,
-      lastBurst = '',
-      burstAt = 0,
-      motionTime = 0,
       previous = 0,
-      lastLayout = '';
-    const simulation = forceSimulation<Blob>().stop().velocityDecay(0.6);
-    const resize = () => {
-      const rect = canvas.getBoundingClientRect();
-      width = rect.width;
-      height = rect.height;
-      const dpr = Math.min(devicePixelRatio || 1, 2);
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      nodesRef.current = [];
-      lastLayout = '';
+      clock = 0,
+      key = '',
+      started = -Infinity;
+    let goals: Body[] = [];
+    let original: Body[] = [];
+    let flight: { from: Body; to: Body; color: string } | undefined;
+    const size = () => {
+      const rect = el.getBoundingClientRect();
+      w = rect.width;
+      h = rect.height;
+      const ratio = Math.min(2, window.devicePixelRatio || 1);
+      el.width = Math.round(w * ratio);
+      el.height = Math.round(h * ratio);
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      key = '';
+      nodes.current = [];
     };
-    const observer = new ResizeObserver(resize);
-    observer.observe(canvas);
-    resize();
-    function sync() {
-      const active = current.current.rows.filter((r) => r.value > 0.005);
-      const total = active.reduce((s, r) => s + r.value, 0) || 1;
-      // A single area scale preserves relative dollar areas, including tiny positions.
-      const area = Math.min(
-        width * height * 0.38,
-        (Math.PI * (Math.min(width, height) * 0.32) ** 2) /
-          Math.max(...active.map((r) => r.value / total), 1e-6),
-      );
-      const old = new Map(nodesRef.current.map((b) => [b.symbol, b]));
-      const nodes = active.map((row, i) => {
-        const a =
-          active.length <= 6
-            ? anchor[i]
-            : [
-                0.5 + Math.cos((i / active.length) * Math.PI * 2) * 0.32,
-                0.5 + Math.sin((i / active.length) * Math.PI * 2) * 0.3,
-              ];
-        const r = Math.sqrt(((row.value / total) * area) / Math.PI);
-        const existing = old.get(row.symbol);
-        return existing
-          ? Object.assign(existing, { targetR: r, ax: a[0] * width, ay: a[1] * height })
-          : {
-              symbol: row.symbol,
-              x: a[0] * width,
-              y: a[1] * height,
-              ax: a[0] * width,
-              ay: a[1] * height,
-              r,
-              targetR: r,
-              seed: i * 1.83,
-            };
-      });
-      const membershipChanged =
-        nodes.map((n) => n.symbol).join() !== nodesRef.current.map((n) => n.symbol).join();
-      if (membershipChanged) {
-        nodesRef.current = nodes;
-        simulation
-          .nodes(nodes)
-          .force('x', forceX<Blob>((b) => b.ax).strength(0.012))
-          .force('y', forceY<Blob>((b) => b.ay).strength(0.012))
-          .force('collision', forceCollide<Blob>((b) => b.r * 1.09 + 9).iterations(3));
-      } else nodesRef.current = nodes;
-      const frozen = current.current.paused || reduced.current;
-      const layoutKey = `${frozen}:${active.map((r) => `${r.symbol}:${r.value}`).join()}`;
-      for (const b of nodes) b.r += (b.targetR - b.r) * (frozen ? 1 : 0.055);
-      if (!frozen || layoutKey !== lastLayout) {
-        simulation.force('collision', forceCollide<Blob>((b) => b.r * 1.09 + 9).iterations(3));
-        simulation.alpha(0.18);
-        // Constrain every solver step so collisions cannot be resolved outside the viewport.
-        for (let step = 0; step < (frozen || membershipChanged ? 120 : 1); step++) {
-          simulation.tick();
-          for (const b of nodes) {
-            b.x = Math.max(b.r * 1.08 + 10, Math.min(width - b.r * 1.08 - 10, b.x!));
-            b.y = Math.max(b.r * 1.08 + 10, Math.min(height - b.r * 1.08 - 10, b.y!));
-          }
-        }
-      }
-      lastLayout = layoutKey;
-    }
-    function blobPath(b: Blob, time: number, factor = 1) {
-      ctx.beginPath();
-      for (let i = 0; i <= 96; i++) {
-        const angle = (i / 96) * Math.PI * 2;
-        const wobble =
-          1 +
-          0.041 * Math.sin(3 * angle + time * 0.7 + b.seed) +
-          0.024 * Math.sin(5 * angle - time * 0.45 + b.seed);
-        const x = b.x! + Math.cos(angle) * b.r * wobble * factor;
-        const y = b.y! + Math.sin(angle) * b.r * wobble * factor;
-        if (!i) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.closePath();
-    }
-    function draw(time: number) {
-      const dt = previous ? Math.min(time - previous, 40) : 0;
-      previous = time;
-      if (!current.current.paused && !reduced.current) motionTime += dt / 1000;
-      if (!width || !height) {
-        frame = requestAnimationFrame(draw);
-        return;
-      }
-      sync();
-      ctx.clearRect(0, 0, width, height);
-      const rowMap = new Map(current.current.rows.map((r) => [r.symbol, r]));
-      for (const b of nodesRef.current) {
-        const row = rowMap.get(b.symbol)!;
-        const active = current.current.selected === b.symbol;
-        ctx.save();
-        if (active || hoverRef.current === b.symbol) {
-          blobPath(b, motionTime, 1.085);
-          ctx.strokeStyle = active ? row.color + '80' : '#ffffff35';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([3, 5]);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-        blobPath(b, motionTime);
-        const fill = ctx.createRadialGradient(
-          b.x! - b.r * 0.38,
-          b.y! - b.r * 0.45,
-          b.r * 0.06,
-          b.x!,
-          b.y!,
-          b.r * 1.12,
-        );
-        fill.addColorStop(0, row.color);
-        fill.addColorStop(0.55, row.color + 'de');
-        fill.addColorStop(0.84, row.color + 'ad');
-        fill.addColorStop(1, row.color + '65');
-        ctx.fillStyle = fill;
-        ctx.shadowColor = row.color + '16';
-        ctx.shadowBlur = 28;
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.strokeStyle = row.color;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        ctx.save();
-        ctx.clip();
-        const shine = ctx.createRadialGradient(
-          b.x! - b.r * 0.35,
-          b.y! - b.r * 0.62,
-          0,
-          b.x! - b.r * 0.3,
-          b.y! - b.r * 0.6,
-          b.r * 0.6,
-        );
-        shine.addColorStop(0, '#ffffff58');
-        shine.addColorStop(1, '#ffffff00');
-        ctx.fillStyle = shine;
-        ctx.fillRect(b.x! - b.r * 1.1, b.y! - b.r * 1.1, b.r * 2.2, b.r * 2.2);
-        ctx.restore();
-        if (b.r >= 31) {
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = '#15231e';
-          ctx.font = `700 ${b.r < 48 ? 12 : b.r < 75 ? 17 : 21}px Manrope, sans-serif`;
-          ctx.fillText(b.symbol, b.x!, b.y! - (b.r < 48 ? 7 : 15));
-          ctx.font = `500 ${b.r < 48 ? 10 : 13}px "DM Sans", sans-serif`;
-          ctx.fillText(money(row.value, 0), b.x!, b.y! + (b.r < 48 ? 9 : 10));
-          if (b.r > 57) {
-            ctx.fillStyle = '#263c32';
-            ctx.font = '500 11px "DM Sans", sans-serif';
-            ctx.fillText(`${row.weight.toFixed(1)}%`, b.x!, b.y! + 30);
-          }
-        }
-        ctx.restore();
-      }
-      const d = drag.current;
-      if (d?.moved) {
-        const b = nodesRef.current.find((n) => n.symbol === d.from);
-        if (b) {
-          ctx.beginPath();
-          ctx.moveTo(b.x!, b.y!);
-          ctx.quadraticCurveTo((b.x! + d.x) / 2, Math.min(b.y!, d.y) - 30, d.x, d.y);
-          ctx.strokeStyle = '#d6efbc';
-          ctx.lineWidth = 2;
-          ctx.setLineDash([5, 7]);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-      }
-      const burst = current.current.burst;
-      if (burst && burst.id !== lastBurst) {
-        lastBurst = burst.id;
-        burstAt = time;
-      }
-      if (burst && time - burstAt < 950 && !reduced.current) {
-        const from = nodesRef.current.find((n) => n.symbol === burst.from),
-          to = nodesRef.current.find((n) => n.symbol === burst.to);
-        if (from && to)
-          for (let i = 0; i < 12; i++) {
-            const p = Math.max(0, Math.min(1, (time - burstAt - i * 30) / 550));
-            if (p === 0 || p === 1) continue;
-            ctx.beginPath();
-            ctx.arc(
-              from.x! + (to.x! - from.x!) * p,
-              from.y! + (to.y! - from.y!) * p - Math.sin(p * Math.PI) * 50,
-              3 + Math.sin(i) * 1.4,
-              0,
-              Math.PI * 2,
-            );
-            ctx.fillStyle = rowMap.get(burst.from)?.color ?? '#d6efbc';
-            ctx.fill();
-          }
-      }
+    size();
+    const observer = new ResizeObserver(size);
+    observer.observe(el);
+    let lastPaint = '';
+    const draw = (time: number) => {
       frame = requestAnimationFrame(draw);
-    }
+      const { rows, mode, selected, paused, burst, preview } = latest.current;
+      const frozen = paused || reduce.matches;
+      const dt = Math.min(60, time - previous);
+      if (dt < 1000 / 48) return;
+      previous = time;
+      if (!frozen) clock += dt / 1000;
+      if (!w || !h) return;
+      const d = drag.current;
+      if (d?.target) {
+        const pct = Math.min(100, 5 + Math.floor(Math.max(0, time - d.since - 400) / 80));
+        const value = rows.find((r) => r.symbol === d.from)?.value ?? 0;
+        if (pct !== d.percent || d.lastValue !== value) {
+          d.percent = pct;
+          d.lastValue = value;
+          const amount = fractionAmount(value, pct);
+          latest.current.onFlow({ from: d.from, to: d.target, amount });
+          setHint(
+            d.from +
+              ' → ' +
+              d.target +
+              '  ·  ' +
+              money(amount === 'ALL' ? value : Number(amount)) +
+              '  ·  ' +
+              pct +
+              '%',
+          );
+        }
+      }
+      const data = preview ?? rows;
+      const layout = data.map((r) => r.symbol + ':' + r.value).join('|');
+      const token = [
+        layout,
+        mode,
+        selected,
+        hover.current,
+        document.fonts.status,
+        rows.map((r) => r.changePct),
+        burst?.id,
+        d?.x,
+        d?.y,
+        d?.percent,
+      ].join('/');
+      if (frozen && key && token === lastPaint) return;
+      lastPaint = token;
+      const old = nodes.current;
+      if (layout !== key) {
+        goals = pack(data, w, h);
+
+        nodes.current = goals.map((b) => {
+          const source = old.find((n) => n.symbol === b.symbol);
+          return source ? { ...source } : { ...b, r: old.length && !frozen ? 0 : b.r };
+        });
+        key = layout;
+      }
+      if (burst && burst.id !== previousBurst.current) {
+        previousBurst.current = burst.id;
+        const from =
+            old.find((b) => b.symbol === burst.from) ??
+            original.find((b) => b.symbol === burst.from),
+          to = goals.find((b) => b.symbol === burst.to);
+        if (from && to) {
+          flight = {
+            from: { ...from },
+            to,
+            color: rows.find((r) => r.symbol === burst.from)?.color ?? '#73efbb',
+          };
+          started = time;
+        }
+      }
+      if (!d && !preview) original = goals;
+      ctx.clearRect(0, 0, w, h);
+      const easing = frozen ? 1 : 1 - Math.exp(-dt / 155);
+      nodes.current.forEach((b, i) => {
+        const goal = goals[i];
+        b.x += (goal.x - b.x) * easing;
+        b.y += (goal.y - b.y) * easing;
+        b.r += (goal.r - b.r) * easing;
+      });
+      const body = (s: string) => nodes.current.find((n) => n.symbol === s);
+      function flow(from: Body, to: { x: number; y: number }, color: string, progress?: number) {
+        const dx = to.x - from.x,
+          dy = to.y - from.y;
+        const position = (t: number) =>
+          [from.x + dx * t, from.y + dy * t - 35 * Math.sin(t * Math.PI)] as const;
+        if (progress === undefined) {
+          ctx.beginPath();
+          ctx.moveTo(from.x, from.y);
+          ctx.quadraticCurveTo(from.x + dx / 2, from.y + dy / 2 - 70, to.x, to.y);
+          ctx.strokeStyle = color + '8c';
+          ctx.lineWidth = 6;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+        ctx.fillStyle = color;
+        for (let i = 0; i < 10; i++) {
+          const p = progress === undefined ? (clock * 1.12 + i / 10) % 1 : progress - i * 0.052;
+          if (p < 0 || p > 1) continue;
+          const [x, y] = position(p);
+          ctx.beginPath();
+          ctx.arc(x, y, 4 + Math.sin(i * 7) * 2, 0, 2 * Math.PI);
+          ctx.fill();
+        }
+      }
+      const source = d && (body(d.from) ?? d.origin);
+      if (d?.moved && source)
+        flow(source, d, rows.find((r) => r.symbol === d.from)?.color ?? '#73efbb');
+      if (!frozen && flight && time - started < 930)
+        flow(flight.from, flight.to, flight.color, (time - started) / 600);
+      for (const b of nodes.current) {
+        const row = data.find((r) => r.symbol === b.symbol)!;
+        paint(ctx, b, row, clock, mode, b.symbol === hover.current || b.symbol === selected);
+      }
+    };
     frame = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      simulation.stop();
     };
-  }, [reset]);
-
-  function point(e: React.PointerEvent<HTMLCanvasElement>) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }, []);
+  function position(e: React.PointerEvent<HTMLCanvasElement>) {
+    const box = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - box.left,
+      y = e.clientY - box.top;
+    return {
+      x,
+      y,
+      symbol: nodes.current.find((b) => Math.hypot(x - b.x, y - b.y) < b.r * 1.035)?.symbol ?? null,
+    };
   }
-  function hit(x: number, y: number, exclude?: string) {
-    return (
-      [...nodesRef.current]
-        .reverse()
-        .find((b) => b.symbol !== exclude && Math.hypot(b.x! - x, b.y! - y) <= b.r * 1.06)
-        ?.symbol ?? null
-    );
+  function pour(from: string, to: string, pct: number, repeat = false) {
+    props.onPour(from, to, pct, repeat);
   }
+  const row = props.rows.find((r) => r.symbol === target);
   return (
     <div className="blob-stage">
       <canvas
-        ref={canvasRef}
-        aria-label="Portfolio allocation field. Accessible holdings and transfer controls follow."
+        ref={canvas}
         tabIndex={0}
-        style={{ cursor: drag.current ? 'grabbing' : hover ? 'grab' : 'default' }}
+        aria-label="Portfolio allocation field. Arrow keys choose a holding, Enter selects a source and Space stages a transfer."
+        aria-keyshortcuts="ArrowLeft ArrowRight Enter Space Escape"
+        style={{ cursor: drag.current ? 'grabbing' : target ? 'grab' : 'default' }}
         onPointerDown={(e) => {
-          const p = point(e),
-            symbol = hit(p.x, p.y);
+          if (!e.isPrimary || e.button !== 0) return;
+          const { x, y, symbol } = position(e);
           if (!symbol) return;
-          e.currentTarget.focus();
+          if (!props.rows.some((r) => r.symbol === symbol && r.value > 0)) return;
           e.currentTarget.setPointerCapture(e.pointerId);
-          current.current.onSelect(symbol);
-          drag.current = { from: symbol, ...p, startX: p.x, startY: p.y, moved: false };
+          drag.current = {
+            origin: { ...nodes.current.find((n) => n.symbol === symbol)! },
+            lastValue: 0,
+            id: e.pointerId,
+            from: symbol,
+            x,
+            y,
+            startX: x,
+            startY: y,
+            moved: false,
+            target: null,
+            since: 0,
+            percent: 0,
+          };
+          aim(null);
         }}
         onPointerMove={(e) => {
-          const p = point(e),
+          if (!e.isPrimary) return;
+          const { x, y, symbol } = position(e),
             d = drag.current;
-          if (d) {
-            Object.assign(d, p);
-            d.moved ||= Math.hypot(p.x - d.startX, p.y - d.startY) > 8;
+          if (!d) {
+            aim(symbol);
+            return;
           }
-          const symbol = hit(p.x, p.y, d?.from);
-          hoverRef.current = symbol;
-          setHover(symbol);
+          if (e.pointerId !== d.id) return;
+          d.x = x;
+          d.y = y;
+          d.moved ||= Math.hypot(x - d.startX, y - d.startY) > 7;
+          const next = d.moved && symbol !== d.from ? symbol : null;
+          if (next !== d.target) {
+            d.target = next;
+            d.since = performance.now();
+            d.percent = 0;
+            props.onFlow(null);
+            aim(next);
+            setHint('');
+          }
         }}
         onPointerUp={(e) => {
-          const p = point(e),
-            d = drag.current;
-          const target = hit(p.x, p.y, d?.from);
-          if (d?.moved && target) current.current.onPour(d.from, target);
-          drag.current = null;
-          if (e.currentTarget.hasPointerCapture(e.pointerId))
-            e.currentTarget.releasePointerCapture(e.pointerId);
-        }}
-        onPointerCancel={() => {
-          drag.current = null;
+          const d = drag.current;
+          if (!d || d.id !== e.pointerId) return;
+          const { x, y, symbol } = position(e);
+          if (!d.moved) props.onSelect(d.from);
+          else if (d.target && Math.hypot(x - d.x, y - d.y) < 4)
+            pour(d.from, d.target, d.percent || 5);
+          else if (symbol && symbol !== d.from) pour(d.from, symbol, 5);
+          clear();
         }}
         onPointerLeave={() => {
-          if (!drag.current) {
-            hoverRef.current = null;
-            setHover(null);
-          }
+          if (!drag.current) aim(null);
         }}
+        onPointerCancel={clear}
+        onLostPointerCapture={() => {
+          if (drag.current) clear();
+        }}
+        onBlur={clear}
         onKeyDown={(e) => {
-          if (e.code === 'Escape') drag.current = null;
+          if (e.key === 'Escape') {
+            if (drag.current) e.stopPropagation();
+            clear();
+            return;
+          }
+          if (drag.current) return;
+          if (e.key.startsWith('Arrow')) {
+            e.preventDefault();
+            const list = nodes.current;
+            const index = list.findIndex((n) => n.symbol === (hover.current || props.selected));
+            const delta = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
+            const start = index < 0 && delta < 0 ? 0 : index;
+            aim(list[(start + delta + list.length) % list.length]?.symbol ?? null);
+          }
+          if (e.key === 'Enter' && hover.current) {
+            e.preventDefault();
+            props.onSelect(hover.current);
+          }
           if (e.code === 'Space') {
             e.preventDefault();
-            if (hoverRef.current && hoverRef.current !== selected)
-              onPour(selected, hoverRef.current);
+            if (!e.repeat && hover.current && hover.current !== props.source)
+              pour(props.source, hover.current, 5, true);
           }
         }}
       />
-      <div className="field-coordinate top-left">01 / ALLOCATION</div>
-      <div className="field-coordinate bottom-right">USD · AREA = VALUE</div>
-      {rows.length === 0 && (
+      {!props.rows.length && (
         <div className="field-empty">
-          <div className="empty-orbit" />
           <strong>Waiting for market data</strong>
-          <span>Starter capital · $25,000.00</span>
+          {props.practiceAvailable && (
+            <button className="button primary" onClick={props.onPractice}>
+              Open practice portfolio
+            </button>
+          )}
         </div>
       )}
-      {hover && (
-        <div className="hover-caption">
-          <span className="status-dot" />
-          {hover === CASH ? 'US Dollar' : rows.find((r) => r.symbol === hover)?.name}
-        </div>
-      )}
+      <div className="hover-caption" role="status">
+        {hint ||
+          (row && !drag.current ? (
+            <>
+              {row.name} ·{' '}
+              {row.symbol === 'CASH' ? money(row.value) : row.price ? money(row.price) : 'Unpriced'}{' '}
+              {row.changePct !== null && (
+                <span className={row.changePct >= 0 ? 'positive' : 'negative'}>
+                  {row.changePct >= 0 ? '+' : ''}
+                  {row.changePct.toFixed(2)}%
+                </span>
+              )}
+            </>
+          ) : null)}
+      </div>
     </div>
   );
 }

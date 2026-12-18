@@ -5,14 +5,18 @@ Decimal.set({ precision: 32, rounding: Decimal.ROUND_HALF_EVEN });
 export const MAX_POSITIONS = 12;
 export const CASH = 'CASH';
 export const COLORS = [
-  '#b4e89b',
-  '#baa9ec',
-  '#8ebbef',
-  '#f5a58e',
-  '#e5d489',
-  '#8cdbd2',
-  '#eeb7d8',
-  '#acb9ca',
+  '#b094ff',
+  '#b7ec58',
+  '#68baff',
+  '#ff797e',
+  '#ffb450',
+  '#f58cea',
+  '#7396ff',
+  '#7ae4ff',
+  '#ffe372',
+  '#ffa2b4',
+  '#ff9158',
+  '#87e9c8',
 ];
 export const CATALOG = [
   { symbol: 'AAPL', name: 'Apple', sector: 'Technology' },
@@ -28,6 +32,9 @@ export const CATALOG = [
   { symbol: 'XOM', name: 'Exxon Mobil', sector: 'Energy' },
   { symbol: 'COST', name: 'Costco', sector: 'Consumer staples' },
 ];
+export function stockColor(symbol: string) {
+  return COLORS[CATALOG.findIndex((s) => s.symbol === symbol)] ?? '#5be4bb';
+}
 export const STARTER = [
   { ...CATALOG[0], amount: 6000 },
   { ...CATALOG[1], amount: 4500 },
@@ -151,7 +158,7 @@ export function holdings(portfolio: Portfolio, quotes: Quotes): Holding[] {
     symbol: CASH,
     name: 'US Dollar',
     sector: 'Cash',
-    color: '#b4bdba',
+    color: stockColor(CASH),
     shares: portfolio.cash,
     value: Number(portfolio.cash),
     price: 1,
@@ -289,7 +296,7 @@ export function addPosition(p: Portfolio, stock: (typeof CATALOG)[number]): Port
     throw new Error(`A sandbox can hold up to ${MAX_POSITIONS} stocks.`);
   if (p.positions.some((h) => h.symbol === stock.symbol))
     throw new Error('This stock is already in your portfolio.');
-  const candidate = { ...stock, shares: '0', color: COLORS[p.positions.length % COLORS.length] };
+  const candidate = { ...stock, shares: '0', color: stockColor(stock.symbol) };
   return { ...p, positions: [...p.positions, positionSchema.parse(candidate)] };
 }
 export function removePosition(p: Portfolio, symbol: string): Portfolio {
@@ -321,7 +328,7 @@ export function restorePortfolio(raw: string): Portfolio {
     positions: p.positions.map((position) => {
       const stock = CATALOG.find((s) => s.symbol === position.symbol);
       if (!stock) throw new Error('Unsupported stock in backup.');
-      return { ...position, ...stock };
+      return { ...position, ...stock, color: stockColor(stock.symbol) };
     }),
   };
 }
